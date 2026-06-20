@@ -588,11 +588,11 @@ The launch-level definition of done is the **pre-launch checklist** in [spec 11.
 
 ## 14. Current status & divergences to reconcile
 
-**Build stage**: accounts data layer done (ST-34); **HTTP foundation in place (ST-36)**. The API boots, connects to Postgres and Redis, and serves `/healthz` + `/readyz`. Auth handlers and feature logic are next.
+**Build stage**: accounts data layer done (ST-34); HTTP foundation done (ST-36); **consents data layer in progress (ST-37)**. Auth handlers and feature logic are next.
 
 ### What exists
 
-`cmd/api` (config → logger → db → redis → chi server; graceful shutdown; structured request logging; `/healthz` + `/readyz`) · `internal/{config,observability,db,cache,server}` · `internal/http/{apierr,response,validate,handlers}` (canonical error envelope, struct validation, decode/write helpers) · `internal/db/migrations/` (`000001`–`000003`) · `internal/domain` (`Account`) · `internal/repo` (`AccountRepo`) + `internal/repo/postgres` (pgx impl) · `deploy/sql/roles.sql` · `Makefile`, `.env.example`, `docs/api/openapi.yaml`. No auth/feature HTTP routes yet.
+`cmd/api` (config → logger → db → redis → chi server; graceful shutdown; structured request logging; `/healthz` + `/readyz`) · `internal/{config,observability,db,cache,server}` · `internal/http/{apierr,response,validate,handlers}` · `internal/db/migrations/` (`000001`–`000004`) · `internal/domain` (`Account`, `Consent`) · `internal/repo` (`AccountRepo`, `ConsentRepo`) + `internal/repo/postgres` (pgx impl) · `deploy/sql/roles.sql` · `Makefile`, `.env.example`, `docs/api/openapi.yaml`. No auth/feature HTTP routes yet.
 
 ### Known divergences (spec ↔ code) to reconcile as work proceeds
 
@@ -630,6 +630,7 @@ Full register in [spec 12](./spec/12-open-items-and-roadmap.md). Highlights:
 
 | Date | Author | Change |
 |------|--------|--------|
+| 2026-06-20 | — | **Consents data layer (Linear ST-37).** Added migration `000004` (`consent_type` enum + `consents` table with partial active index). Added `internal/domain/consent.go`, `internal/repo/consent.go` (`ConsentRepo`: `Create`/`ListByAccount`/`Revoke`), and `internal/repo/postgres/consent.go` (pgx impl; inet stored, scanned via `::text`). Integration tests cover grant, list history, revoke, and re-grant. |
 | 2026-06-20 | — | **HTTP foundation (Linear ST-36).** Added `internal/http/apierr` (canonical error codes + `Map` from `repo.ErrNotFound`/`ErrConflict`), `internal/http/response` (JSON success + standard error envelope with `request_id`), `internal/http/validate` (shared `go-playground/validator` instance), and `internal/http/handlers` (`DecodeJSON`, `DecodeAndValidate`, `WriteError`). Health handlers now use `response.WriteJSON`. Unit tests for error mapping, envelope shape, validation, and decode helpers. Advances D6. |
 | 2026-06-20 | — | **API docs spec-first (Linear ST-35).** Added `docs/api/openapi.yaml` (OpenAPI 3.1) as the source of truth — documents `/healthz`, `/readyz`, and the shared `Error` envelope. Created the Postman spec *Stampr Backend API* (`53a5e2ed…`) in the **stampr** workspace and generated a collection. Sync is one-way (YAML → Postman). Workflow documented in §6.0. |
 | 2026-06-20 | — | **Accounts data layer (Linear ST-34).** Re-added migrations `000002` (account enums) + `000003` (`accounts` table, with `gen_random_uuid()` PK — D10 returns). Added `internal/domain/account.go` (`Account` + enums), `internal/repo` (`AccountRepo` interface, `ErrNotFound`/`ErrConflict`), and `internal/repo/postgres/account.go` (pgx impl: `Create`/`GetByID`/`GetByEmail`/`GetByPhone`/`Update`; unique-violation → `ErrConflict`, no-rows → `ErrNotFound`; UUID/citext handled via text casts to avoid pgx type registration). Re-added `google/uuid` dep. Tests: unit (`mapWriteErr`, `marshalAddress`) + build-tagged integration (`TEST_DATABASE_URL`). Repo is hand-written pgx; sqlc is a planned fast-follow. |
