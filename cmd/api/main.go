@@ -68,12 +68,14 @@ func main() {
 	}
 	defer rdb.Close()
 
-	srv := server.New(cfg, logger, pool, rdb)
+	sessions := wiring.UserSessionStore(cfg, rdb)
 
 	if _, err := wiring.SMSProvider(cfg, logger); err != nil {
 		logger.Error("sms provider wiring failed", "err", err)
 		os.Exit(1)
 	}
+
+	srv := server.New(cfg, logger, pool, rdb, sessions)
 
 	logger.Info("starting API server", "port", cfg.Port)
 	if err := srv.Run(ctx); err != nil {
