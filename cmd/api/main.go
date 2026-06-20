@@ -12,6 +12,7 @@ import (
 	"github.com/itachi47/stampr-backend/internal/db"
 	"github.com/itachi47/stampr-backend/internal/observability"
 	"github.com/itachi47/stampr-backend/internal/server"
+	"github.com/itachi47/stampr-backend/internal/wiring"
 )
 
 // release is the build identifier, overridable at build time via
@@ -68,6 +69,11 @@ func main() {
 	defer rdb.Close()
 
 	srv := server.New(cfg, logger, pool, rdb)
+
+	if _, err := wiring.SMSProvider(cfg, logger); err != nil {
+		logger.Error("sms provider wiring failed", "err", err)
+		os.Exit(1)
+	}
 
 	logger.Info("starting API server", "port", cfg.Port)
 	if err := srv.Run(ctx); err != nil {

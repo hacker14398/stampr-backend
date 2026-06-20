@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/itachi47/stampr-backend/internal/notify/template"
 )
 
 // Config holds runtime configuration loaded from the environment.
@@ -37,6 +39,12 @@ type Config struct {
 	RedisReadTimeout    time.Duration
 	RedisWriteTimeout   time.Duration
 	RedisConnectTimeout time.Duration
+
+	// SMS adapter (ADR-005). Provider selected by SMS_PROVIDER; see internal/wiring.
+	SMSProvider       string // fake | msg91
+	MSG91AuthKey      string
+	MSG91SenderID     string
+	MSG91FlowOverrides map[template.Key]string
 }
 
 // Load reads configuration from environment variables. It returns an error
@@ -116,6 +124,15 @@ func Load() (*Config, error) {
 		RedisReadTimeout:    optDur("REDIS_READ_TIMEOUT", 3*time.Second),
 		RedisWriteTimeout:   optDur("REDIS_WRITE_TIMEOUT", 3*time.Second),
 		RedisConnectTimeout: optDur("REDIS_CONNECT_TIMEOUT", 5*time.Second),
+
+		SMSProvider:        opt("SMS_PROVIDER", defaultSMSProvider(env)),
+		MSG91AuthKey:       os.Getenv("MSG91_AUTH_KEY"),
+		MSG91SenderID:      opt("MSG91_SENDER_ID", ""),
+		MSG91FlowOverrides: loadMSG91FlowOverrides(),
+	}
+
+	if cfg.SMSProvider == "msg91" && cfg.MSG91AuthKey == "" {
+		missing = append(missing, "MSG91_AUTH_KEY (required when SMS_PROVIDER=msg91)")
 	}
 
 	if len(missing) > 0 {
@@ -139,4 +156,26 @@ func defaultLogLevel(env string) string {
 		return "info"
 	}
 	return "debug"
+}
+
+func defaultSMSProvider(env string) string {
+	if env == "production" || env == "staging" {
+		return "msg91"
+	}
+	return "fake"
+}
+
+// loadMSG91FlowOverrides reads MSG91_FLOW_<KEY> env vars for each catalog entry.
+// MSG91_OTP_FLOW_ID is accepted as a legacy alias for MSG91_FLOW_OTP_SIGNUP.
+func loadMSG91FlowOverrides() map[template.Key]string {
+	out := make(map[template.Key]string)
+	for _, tmpl := range template.AllSMS() {
+		if v := os.Getenv(template.EnvVarForKey(tmpl.Key)); v != "" {
+			out[tmpl.Key] = v
+		}
+	}
+	if v := os.Getenv("MSG91_OTP_FLOW_ID"); v != "" {
+		out[template.OTPSignup] = v
+	}
+	return out
 }
