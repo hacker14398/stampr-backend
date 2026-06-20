@@ -1,0 +1,130 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Config holds runtime configuration loaded from the environment.
+//
+// The four core values (ENV, PORT, DATABASE_URL, REDIS_URL) are all that is
+// required. Every connection-tuning value is optional and falls back to the
+// production-sane default shown in Load. New settings (AWS, Razorpay, MSG91,
+// encryption keys, etc.) are added here step by step as their features land.
+type Config struct {
+	Env  string // development | staging | production
+	Port string
+
+	DatabaseURL string
+	RedisURL    string
+
+	// Postgres pool tuning.
+	DBMaxConns          int32
+	DBMinConns          int32
+	DBMaxConnLifetime   time.Duration
+	DBMaxConnIdleTime   time.Duration
+	DBHealthCheckPeriod time.Duration
+	DBConnectTimeout    time.Duration
+
+	// Redis tuning.
+	RedisPoolSize       int
+	RedisMinIdleConns   int
+	RedisDialTimeout    time.Duration
+	RedisReadTimeout    time.Duration
+	RedisWriteTimeout   time.Duration
+	RedisConnectTimeout time.Duration
+}
+
+// Load reads configuration from environment variables. It returns an error
+// that names every missing required variable and every malformed optional
+// value. The process should refuse to start if Load fails (fail fast).
+func Load() (*Config, error) {
+	// Local-dev convenience: populate from a .env file in the working directory
+	// if present. Never overrides variables already set in the environment.
+	loadDotEnv(".env")
+
+	var missing []string
+	var invalid []string
+
+	req := func(key string) string {
+		v := os.Getenv(key)
+		if v == "" {
+			missing = append(missing, key)
+		}
+		return v
+	}
+
+	opt := func(key, def string) string {
+		if v := os.Getenv(key); v != "" {
+			return v
+		}
+		return def
+	}
+
+	optInt := func(key string, def int) int {
+		v := os.Getenv(key)
+		if v == "" {
+			return def
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			invalid = append(invalid, key)
+			return def
+		}
+		return n
+	}
+
+	optDur := func(key string, def time.Duration) time.Duration {
+		v := os.Getenv(key)
+		if v == "" {
+			return def
+		}
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			invalid = append(invalid, key)
+			return def
+		}
+		return d
+	}
+
+	cfg := &Config{
+		Env:  opt("ENV", "development"),
+		Port: opt("PORT", "8080"),
+
+		DatabaseURL: req("DATABASE_URL"),
+		RedisURL:    req("REDIS_URL"),
+
+		// Postgres pool tuning (defaults mirror internal/db).
+		DBMaxConns:          int32(optInt("DB_MAX_CONNS", 10)),
+		DBMinConns:          int32(optInt("DB_MIN_CONNS", 2)),
+		DBMaxConnLifetime:   optDur("DB_MAX_CONN_LIFETIME", time.Hour),
+		DBMaxConnIdleTime:   optDur("DB_MAX_CONN_IDLE_TIME", 30*time.Minute),
+		DBHealthCheckPeriod: optDur("DB_HEALTH_CHECK_PERIOD", time.Minute),
+		DBConnectTimeout:    optDur("DB_CONNECT_TIMEOUT", 5*time.Second),
+
+		// Redis tuning (defaults mirror internal/cache; pool size 0 = go-redis default).
+		RedisPoolSize:       optInt("REDIS_POOL_SIZE", 0),
+		RedisMinIdleConns:   optInt("REDIS_MIN_IDLE_CONNS", 0),
+		RedisDialTimeout:    optDur("REDIS_DIAL_TIMEOUT", 5*time.Second),
+		RedisReadTimeout:    optDur("REDIS_READ_TIMEOUT", 3*time.Second),
+		RedisWriteTimeout:   optDur("REDIS_WRITE_TIMEOUT", 3*time.Second),
+		RedisConnectTimeout: optDur("REDIS_CONNECT_TIMEOUT", 5*time.Second),
+	}
+
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("missing required env vars: %s", strings.Join(missing, ", "))
+	}
+	if len(invalid) > 0 {
+		return nil, fmt.Errorf("invalid env var values: %s", strings.Join(invalid, ", "))
+	}
+
+	return cfg, nil
+}
+
+// IsProd reports whether the app is running in the production environment.
+func (c *Config) IsProd() bool {
+	return c.Env == "production"
+}

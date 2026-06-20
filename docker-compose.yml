@@ -1,0 +1,48 @@
+# Local development services.
+#
+#   docker compose up -d        # start in background
+#   docker compose ps           # status
+#   docker compose logs -f db   # follow logs (or: redis)
+#   docker compose down         # stop (keeps data)
+#   docker compose down -v      # stop and delete data volumes
+
+services:
+  db:
+    image: postgres:16
+    container_name: stampr-postgres
+    restart: unless-stopped
+    environment:
+      # Must match DATABASE_URL in .env / .env.example:
+      # postgres://user:password@localhost:5432/stampr?sslmode=disable
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: stampr
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user -d stampr"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7
+    container_name: stampr-redis
+    restart: unless-stopped
+    # AOF persistence so queued jobs survive a restart (matches the prod design).
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pgdata:
+  redisdata:
