@@ -4,6 +4,7 @@ package validate
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -11,6 +12,16 @@ import (
 
 	"github.com/itachi47/stampr-backend/internal/http/apierr"
 )
+
+var e164Pattern = regexp.MustCompile(`^\+[1-9][0-9]{7,14}$`)
+
+func init() {
+	_ = Validator.RegisterValidation("e164", validateE164)
+}
+
+func validateE164(fl validator.FieldLevel) bool {
+	return e164Pattern.MatchString(fl.Field().String())
+}
 
 // Validator is the shared struct-tag validator instance.
 var Validator = validator.New(validator.WithRequiredStructEnabled())
@@ -61,6 +72,12 @@ func issueForTag(fe validator.FieldError) string {
 		return fmt.Sprintf("must be at most %s characters", fe.Param())
 	case "oneof":
 		return fmt.Sprintf("must be one of: %s", strings.ReplaceAll(fe.Param(), " ", ", "))
+	case "e164":
+		return "must be a valid E.164 phone number (e.g. +919876543210)"
+	case "len":
+		return fmt.Sprintf("must be exactly %s characters", fe.Param())
+	case "numeric":
+		return "must contain digits only"
 	default:
 		return fmt.Sprintf("failed %q validation", fe.Tag())
 	}

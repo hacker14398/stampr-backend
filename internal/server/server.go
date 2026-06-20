@@ -14,6 +14,7 @@ import (
 
 	"github.com/itachi47/stampr-backend/internal/auth/session"
 	"github.com/itachi47/stampr-backend/internal/config"
+	authhandler "github.com/itachi47/stampr-backend/internal/http/handlers/auth"
 	"github.com/itachi47/stampr-backend/internal/http/response"
 	"github.com/itachi47/stampr-backend/internal/observability"
 )
@@ -25,14 +26,15 @@ type Server struct {
 	pool     *pgxpool.Pool
 	rdb      *redis.Client
 	sessions *session.Store
+	auth     *authhandler.Handler
 	router   chi.Router
 }
 
 // New wires the chi router with base middleware and health routes.
 //
 // Feature route groups are mounted in buildRouter as they are built.
-func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store) *Server {
-	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb, sessions: sessions}
+func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store, auth *authhandler.Handler) *Server {
+	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb, sessions: sessions, auth: auth}
 	s.router = s.buildRouter()
 	return s
 }
@@ -51,12 +53,14 @@ func (s *Server) buildRouter() chi.Router {
 	r.Get("/healthz", s.handleLiveness)
 	r.Get("/readyz", s.handleReadiness)
 
-	// API routes — session loader runs for all /api/v1 handlers (ST-41 adds auth).
+	// API routes — session loader runs for all /api/v1 handlers.
 	r.Route("/api/v1", func(r chi.Router) {
 		if s.sessions != nil {
 			r.Use(session.Load(s.sessions))
 		}
-		// r.Mount("/auth", authRoutes(...))
+		if s.auth != nil {
+			r.Mount("/auth", s.auth.Routes())
+		}
 		// r.With(session.RequireAuth(s.sessions)).Mount("/me", meRoutes(...))
 	})
 

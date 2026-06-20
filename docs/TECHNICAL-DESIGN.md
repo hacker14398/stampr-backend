@@ -588,11 +588,11 @@ The launch-level definition of done is the **pre-launch checklist** in [spec 11.
 
 ## 14. Current status & divergences to reconcile
 
-**Build stage**: accounts + consents data layers done; HTTP foundation done (ST-36); OTP + SMS adapter done (ST-38); **user sessions + password hashing done (ST-40)**; auth HTTP routes next (ST-41).
+**Build stage**: accounts + consents data layers done; HTTP foundation done (ST-36); OTP + SMS adapter done (ST-38); user sessions + password hashing done (ST-40); **signup + verify-otp HTTP routes done (ST-41)**; login/logout next (ST-42).
 
 ### What exists
 
-`cmd/api` · `internal/{config,observability,db,cache,server,wiring}` · `internal/http/{apierr,response,validate,handlers}` · `internal/notify/template` (centralized SMS template catalog + registry) · `internal/sms/{fake,msg91}` + `sms.Provider` · `internal/auth/{otp,password,session}` · `internal/db/migrations/` (`000001`–`000005`) · `internal/domain` · `internal/repo` + `internal/repo/postgres` · `deploy/sql/roles.sql` · `Makefile`, `.env.example`, `docs/api/openapi.yaml`. `/api/v1` route group mounts `session.Load`; no auth HTTP handlers yet (ST-41).
+`cmd/api` · `internal/{config,observability,db,cache,server,wiring,consent}` · `internal/http/{apierr,response,validate,handlers}` · `internal/http/handlers/auth` · `internal/notify/template` · `internal/sms/{fake,msg91}` + `sms.Provider` · `internal/auth/{otp,password,session,signup}` · `internal/db/migrations/` (`000001`–`000005`) · `internal/domain` · `internal/repo` + `internal/repo/postgres` · `deploy/sql/roles.sql` · `Makefile`, `.env.example`, `docs/api/openapi.yaml`. Live routes: `/healthz`, `/readyz`, `POST /api/v1/auth/signup`, `POST /api/v1/auth/verify-otp`.
 
 ### Known divergences (spec ↔ code) to reconcile as work proceeds
 
@@ -603,7 +603,7 @@ The launch-level definition of done is the **pre-launch checklist** in [spec 11.
 | D3 | Field encryption | AWS Encryption SDK + KMS envelope | not present (raw `ENCRYPTION_KEY` removed in reset) | Deferred — introduce `internal/crypto` over KMS with the applicants slice |
 | D4 | Health endpoints | `/healthz` + `/readyz` (+`/metrics`) | `/healthz` + `/readyz` implemented | **Resolved** (metrics endpoint still pending) |
 | D5 | Worker / queues | worker binary, 4 queues incl. `notifications` | worker removed | Deferred — reintroduce in ST-006 with 4-queue topology per §7.1 |
-| D6 | Package layout | `internal/http/{handlers,middleware,admin}`, domain service packages | `internal/http/{apierr,response,validate,handlers}` added (ST-36); feature handler subpackages pending | Partial — HTTP foundation done; auth handlers next |
+| D6 | Package layout | `internal/http/{handlers,middleware,admin}`, domain service packages | `internal/http/{apierr,response,validate,handlers/auth}` + auth service packages | Partial — auth signup/verify-otp done (ST-41); `/me` and admin pending |
 | D7 | Logger | JSON `slog` singleton + scrubbing + standard fields | `internal/observability` JSON logger (service/env/release, `LOG_LEVEL`) + `RequestLogger` middleware + request-scoped logger | Partial — logger, standard fields, and request logging done (ST-33); **sensitive-field scrubbing** still pending |
 | D8 | Migrations / sqlc | golang-migrate files + sqlc queries | golang-migrate wired (Makefile) + migrations `000001`–`000003`; repos hand-written pgx | Partial — migrations + accounts repo done; **sqlc adoption** is a planned fast-follow |
 | D10 | UUID PK generation | spec 03: `uuid_generate_v7()` via `pg_uuidv7` | `gen_random_uuid()` (built-in v4) on `accounts` | Deferred — `pg_uuidv7` unavailable on stock postgres:16 / RDS; revisit UUIDv7 on PG18 or with a vetted function |
@@ -630,6 +630,7 @@ Full register in [spec 12](./spec/12-open-items-and-roadmap.md). Highlights:
 
 | Date | Author | Change |
 |------|--------|--------|
+| 2026-06-20 | — | **Auth signup + verify-otp (Linear ST-41).** Added `internal/auth/signup` service (account + consent creation, OTP issue, phone verification). Added `internal/consent` catalog (v1.0 text snapshots). Added `internal/http/handlers/auth` with `POST /api/v1/auth/signup` and `POST /api/v1/auth/verify-otp` (signup auto-login via `session.Create`). Wired via `internal/wiring/auth.go`. Added `e164` struct validation tag. OpenAPI updated. OTP lockout now returns `conflict`. |
 | 2026-06-20 | — | **User sessions + password hashing (Linear ST-40).** Added `internal/auth/session` — Redis-backed store (`session:user:{id}`, `session:user:account:{accountID}`), HMAC-signed `user_session` cookie (HTTPOnly, Secure outside dev, SameSite=Lax, 30-day sliding TTL), `Load`/`RequireAuth` middleware, `DeleteAllForAccount`. Added `internal/auth/password` (bcrypt cost 12, v1 validation rules). Config: `SESSION_SECRET`, `SESSION_TTL`, `SESSION_COOKIE_*`, `SESSION_SECURE`. Wired via `internal/wiring/session.go`; `/api/v1` mounts `session.Load`. Unit tests (miniredis). Resolves D9 implementation. |
 | 2026-06-20 | — | **Centralized message templates.** Added `internal/notify/template` — logical `Key` constants, in-repo SMS catalog (spec §7.3), `Registry` with preview rendering and `MSG91_FLOW_*` env overrides. `sms.Provider` now takes `template.Key`; fake logs rendered DLT preview text; msg91 resolves flow ids from registry. OTP service maps purpose → template key. |
 | 2026-06-20 | — | **OTP service + SMS adapter (Linear ST-38).** Added migration `000005` (`otp_codes`). Added `internal/sms` (`Provider` interface + sentinel errors), `internal/sms/fake` (dev/test), `internal/sms/msg91` (v5 flow HTTP client), and `internal/wiring` (provider selection from `SMS_PROVIDER`). Added `internal/auth/otp` service (issue/verify; bcrypt-hashed codes; depends on `sms.Provider` + `OTPRepo`). Config: `SMS_PROVIDER`, `MSG91_*`. Switching SMS vendors = env change, not refactor (ADR-005). |

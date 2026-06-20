@@ -1,6 +1,7 @@
 package session
 
 import (
+	"net"
 	"net/http"
 
 	"github.com/itachi47/stampr-backend/internal/http/apierr"
@@ -60,7 +61,11 @@ func RequireAuth(store *Store) func(http.Handler) http.Handler {
 	}
 }
 
-// ClientIP returns the client address after chi RealIP middleware.
+// ClientIP returns the client IP after chi RealIP middleware (host only, no port).
 func ClientIP(r *http.Request) string {
-	return r.RemoteAddr
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }

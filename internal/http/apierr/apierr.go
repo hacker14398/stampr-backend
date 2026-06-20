@@ -14,15 +14,15 @@ import (
 type Code string
 
 const (
-	CodeValidationFailed      Code = "validation_failed"
-	CodeUnauthenticated       Code = "unauthenticated"
-	CodeForbidden             Code = "forbidden"
-	CodeNotFound              Code = "not_found"
-	CodeConflict              Code = "conflict"
-	CodeIdempotencyKeyReplay  Code = "idempotency_key_replay"
-	CodeRateLimited           Code = "rate_limited"
-	CodeDependencyFailure     Code = "dependency_failure"
-	CodeInternal              Code = "internal_error"
+	CodeValidationFailed     Code = "validation_failed"
+	CodeUnauthenticated      Code = "unauthenticated"
+	CodeForbidden            Code = "forbidden"
+	CodeNotFound             Code = "not_found"
+	CodeConflict             Code = "conflict"
+	CodeIdempotencyKeyReplay Code = "idempotency_key_replay"
+	CodeRateLimited          Code = "rate_limited"
+	CodeDependencyFailure    Code = "dependency_failure"
+	CodeInternal             Code = "internal_error"
 )
 
 // FieldDetail is one validation issue tied to a request field.

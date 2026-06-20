@@ -15,10 +15,10 @@ type ErrorBody struct {
 
 // ErrorPayload is the inner error object.
 type ErrorPayload struct {
-	Code      string              `json:"code"`
-	Message   string              `json:"message"`
+	Code      string               `json:"code"`
+	Message   string               `json:"message"`
 	Details   []apierr.FieldDetail `json:"details,omitempty"`
-	RequestID string              `json:"request_id,omitempty"`
+	RequestID string               `json:"request_id,omitempty"`
 }
 
 // WriteJSON sets Content-Type and writes a success response.
