@@ -147,7 +147,7 @@ internal/
   server/server.go     # chi router; RequestID/RealIP/Recoverer; /healthz + /readyz
 ```
 
-No domain, repo, migrations, jobs, adapters, or feature routes yet — these arrive step by step (see `tasks.md`). The package layout grows toward the target in [§2.3](#23-target-package-layout-spec-111) as features land.
+Domain, repo, jobs, adapters, and feature routes don't exist yet; an initial bootstrap migration (extensions + `set_updated_at`) has landed under `internal/db/migrations/` ([§4.4](#44-roles-triggers-migrations)), with domain tables arriving alongside their features. Work is tracked in Linear (project *stmapr-backend*). The package layout grows toward the target in [§2.3](#23-target-package-layout-spec-111) as features land.
 
 ### 2.5 Request lifecycle (HTTP)
 
@@ -245,7 +245,7 @@ Target scheme: AWS Encryption SDK envelope encryption, KMS-managed CMK, per-fiel
 - **Triggers**: `updated_at` maintenance; worker-assignment country validation; (optional v2) DB-level state-transition validation.
 - **Migrations**: `golang-migrate`, files `internal/db/migrations/NNNNN_*.up.sql` / `.down.sql`. One logical change per migration. Up migrations must be safe on a live DB (add nullable → backfill → constrain). Down migrations written but **not auto-run in prod** — forward-fix is the rollback strategy. See [§12.4](#124-database-migrations).
 
-> **Note**: no migration files exist yet. The schema currently lives only as DDL in spec 03 and as Go structs in `internal/domain`. First real coding task is to turn spec 03 into ordered migrations.
+> **Status**: migration tooling (golang-migrate) is wired via Makefile targets (`migrate-up`/`-down`/`-create`/`-version`/`-force`), with one bootstrap migration `000001` (citext + pgcrypto extensions + `set_updated_at`). `deploy/sql/roles.sql` provisions `app_role`/`migration_role`. Domain tables, enums, and triggers are added with their features (e.g. `accounts` lands with the accounts slice). The Makefile auto-includes `.env`; migrations use `MIGRATE_DATABASE_URL` (→ `migration_role`) if set, else `DATABASE_URL`.
 
 ---
 
@@ -515,8 +515,9 @@ Full detail in [spec 11](./spec/11-deployment-and-cicd.md).
 
 ### 12.1 Branching & PRs
 
-- `main` always deployable, protected (PR + 1 approval + green CI). Branches `feat/…`, `fix/…`, `chore/…`. No direct commits to `main`.
-- **Conventional Commits** (`feat(payment): …`), squash-merge.
+- **`main`** is the release branch; **`dev`** is the integration branch. All feature work branches off `dev` and PRs back into `dev`; `main` is updated from `dev` at release. Both are protected (PR + 1 approval + green CI); no direct commits.
+- **Branch naming**: one branch per Linear issue, named `feature/ST-<n>-<short-desc>`, `bugfix/ST-<n>-<short-desc>`, or `chore/ST-<n>-<short-desc>`, where `ST-<n>` is the Linear issue ID — e.g. `feature/ST-32-database-migrations`.
+- **Conventional Commits** (`feat(db): …`), squash-merge.
 - Reviewer checklist: tests added, **spec + this doc updated if behaviour changed**, no secrets, no unrelated changes.
 
 ### 12.2 CI pipeline (`.github/workflows/ci.yml`)
@@ -580,7 +581,7 @@ The launch-level definition of done is the **pre-launch checklist** in [spec 11.
 
 ### What exists
 
-`cmd/api` (config → db → redis → chi server; JSON `slog` default; graceful shutdown; `/healthz` + `/readyz`) · `internal/{config,db,cache,server}` · `Makefile`, `.env.example`, `tasks.md`. Nothing else.
+`cmd/api` (config → db → redis → chi server; JSON `slog` default; graceful shutdown; `/healthz` + `/readyz`) · `internal/{config,db,cache,server}` · `internal/db/migrations/` (`000001` bootstrap) · `deploy/sql/roles.sql` · `Makefile`, `.env.example`. No feature/domain code yet.
 
 ### Known divergences (spec ↔ code) to reconcile as work proceeds
 
@@ -593,7 +594,7 @@ The launch-level definition of done is the **pre-launch checklist** in [spec 11.
 | D5 | Worker / queues | worker binary, 4 queues incl. `notifications` | worker removed | Deferred — reintroduce in ST-006 with 4-queue topology per §7.1 |
 | D6 | Package layout | `internal/http/{handlers,middleware,admin}`, domain service packages | flat `internal/{config,db,cache,server}` | Open — grow into target layout as features land |
 | D7 | Logger | JSON `slog` singleton + scrubbing + standard fields | JSON `slog` set as default in `cmd/api` | Partial — dedicated `internal/observability` logger + scrubbing + request logging middleware pending (ST-004) |
-| D8 | Migrations / sqlc | golang-migrate files + sqlc queries | none | Open — ST-002/ST-003 |
+| D8 | Migrations / sqlc | golang-migrate files + sqlc queries | golang-migrate wired (Makefile) + bootstrap migration `000001` | Partial — tooling + bootstrap done; domain migrations land with their features; sqlc pending |
 | D9 | Auth secret | session signing keys (`session-keys`) | `JWT_SECRET` removed in reset | **Resolved** (config no longer carries a JWT secret; session keys added with auth slice) |
 
 These are **not** blockers; they are the reconciliation backlog. The rule stands: code and docs converge in the same PR.
@@ -617,6 +618,8 @@ Full register in [spec 12](./spec/12-open-items-and-roadmap.md). Highlights:
 
 | Date | Author | Change |
 |------|--------|--------|
+| 2026-06-20 | — | **Rescoped ST-32 to migration setup only.** Removed the accounts enum (`000002`) and `accounts` table (`000003`) migrations — they return with the accounts feature. Kept the tooling + bootstrap `000001`. Dropped divergence D10 (the UUID-generation choice returns with the `accounts` table). Added a top-level `README.md` (prerequisites + quick start: docker compose → `.env` → `migrate-up` → `run/api` → health checks). |
+| 2026-06-20 | — | **Migrations (Linear ST-32).** Wired golang-migrate via Makefile (`migrate-up/down/version/create/force`; `.env` auto-included; `MIGRATE_DATABASE_URL` → `migration_role`, else `DATABASE_URL`). Added `internal/db/migrations/` `000001` (citext + pgcrypto, `set_updated_at`), `000002` (account enums), `000003` (`accounts` table + checks/indexes/updated_at trigger), each with `.down`. Added `deploy/sql/roles.sql`. Established `dev` integration branch + `feature/ST-<n>-…` branch convention (§12.1). Removed `tasks.md` (Linear is the tracker); gitignored `.claude/`. |
 | 2026-06-20 | — | Exposed all remaining DB/Redis pool knobs as optional env vars (`DB_MIN_CONNS`, `DB_MAX_CONN_LIFETIME`, `DB_MAX_CONN_IDLE_TIME`, `DB_HEALTH_CHECK_PERIOD`, `REDIS_MIN_IDLE_CONNS`, `REDIS_DIAL_TIMEOUT`, `REDIS_READ_TIMEOUT`, `REDIS_WRITE_TIMEOUT`) with the same defaults; documented all of them in `.env.example` and `.env`. Connection tuning is now fully env-driven. |
 | 2026-06-20 | — | **Hardened DB + Redis connections for production.** `internal/db` and `internal/cache` now take a `Config` with pool sizing, connection lifetime/idle recycling (survives RDS failover), per-op timeouts, `application_name`, and a **time-bounded startup ping** (no more unbounded hang). Tunable via optional env (`DB_MAX_CONNS`, `DB_CONNECT_TIMEOUT`, `REDIS_POOL_SIZE`, `REDIS_CONNECT_TIMEOUT`) with sane defaults; config now validates malformed optional values. |
 | 2026-06-20 | — | Added a zero-dependency `.env` loader (`internal/config/dotenv.go`) so local `go run` picks up `DATABASE_URL`/`REDIS_URL`; never overrides already-set env vars. Added `docker-compose.yml` (Postgres 16 + Redis 7) and a dev `.env`. |
