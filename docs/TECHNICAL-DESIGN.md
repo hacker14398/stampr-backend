@@ -312,6 +312,14 @@ The transition table is the single source of truth; changing the matrix means ch
 
 Two roots: **`/api/v1/*`** (user, `user_session` cookie) and **`/api/v1/admin/*`** (admin, `admin_session` cookie, separate subdomain + Redis namespace + mandatory TOTP). Full request/response bodies in [spec 05](./spec/05-api-reference.md). This is the complete endpoint catalogue.
 
+### 6.0 API documentation (spec-first)
+
+**`docs/api/openapi.yaml` (OpenAPI 3.1) is the source of truth for the HTTP API.** It is maintained spec-first and kept in sync **one-way** with Postman: edit the YAML → push to the Postman spec → (re)generate the collection. We never edit in Postman and sync back. Endpoints are added to the YAML in the same PR that builds them.
+
+- **Postman**: team `case_connect`, workspace **stampr** (`b564f655-ba83-46da-9e4e-0633a9dea015`); spec *Stampr Backend API* (`53a5e2ed-ce8a-4d51-a8a4-0398d20568ba`), with a generated collection of the same name.
+- **Re-sync after editing the YAML**: update the Postman spec file from `openapi.yaml`, then regenerate the collection. (Today this is done via the Postman API/MCP; a `make` target can wrap it later.)
+- **Current coverage**: `/healthz`, `/readyz`, and the shared `Error` envelope schema. The catalogue below (the eventual full surface) is documented in the YAML as each endpoint lands.
+
 ### 6.1 Conventions
 
 - JSON in/out (except `multipart/form-data` uploads). Timestamps ISO-8601 with TZ; money integer paise.
@@ -622,6 +630,7 @@ Full register in [spec 12](./spec/12-open-items-and-roadmap.md). Highlights:
 
 | Date | Author | Change |
 |------|--------|--------|
+| 2026-06-20 | — | **API docs spec-first (Linear ST-35).** Added `docs/api/openapi.yaml` (OpenAPI 3.1) as the source of truth — documents `/healthz`, `/readyz`, and the shared `Error` envelope. Created the Postman spec *Stampr Backend API* (`53a5e2ed…`) in the **stampr** workspace and generated a collection. Sync is one-way (YAML → Postman). Workflow documented in §6.0. |
 | 2026-06-20 | — | **Accounts data layer (Linear ST-34).** Re-added migrations `000002` (account enums) + `000003` (`accounts` table, with `gen_random_uuid()` PK — D10 returns). Added `internal/domain/account.go` (`Account` + enums), `internal/repo` (`AccountRepo` interface, `ErrNotFound`/`ErrConflict`), and `internal/repo/postgres/account.go` (pgx impl: `Create`/`GetByID`/`GetByEmail`/`GetByPhone`/`Update`; unique-violation → `ErrConflict`, no-rows → `ErrNotFound`; UUID/citext handled via text casts to avoid pgx type registration). Re-added `google/uuid` dep. Tests: unit (`mapWriteErr`, `marshalAddress`) + build-tagged integration (`TEST_DATABASE_URL`). Repo is hand-written pgx; sqlc is a planned fast-follow. |
 | 2026-06-20 | — | **Structured request logging + observability logger (Linear ST-33).** Added `internal/observability`: JSON `slog` logger with base fields (`service`/`env`/`release`) and configurable `LOG_LEVEL` (`NewLogger`), and `RequestLogger` middleware emitting one structured line per request (`request_id`, `method`, `path`, `status`, `duration_ms`, `bytes`, `ip`) + a request-scoped logger in context (`LoggerFrom`). Wired into the chi router (RequestID → RealIP → RequestLogger → Recoverer); health probes excluded. Moved logger setup out of `main`. Added `LOG_LEVEL` config. Advances D7 (scrubbing still pending). |
 | 2026-06-20 | — | **Rescoped ST-32 to migration setup only.** Removed the accounts enum (`000002`) and `accounts` table (`000003`) migrations — they return with the accounts feature. Kept the tooling + bootstrap `000001`. Dropped divergence D10 (the UUID-generation choice returns with the `accounts` table). Added a top-level `README.md` (prerequisites + quick start: docker compose → `.env` → `migrate-up` → `run/api` → health checks). |
