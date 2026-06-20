@@ -16,4 +16,4 @@ CREATE TABLE otp_codes (
 );
 
 CREATE INDEX idx_otp_codes_phone_purpose ON otp_codes(phone, purpose)
-  WHERE consumed_at IS NULL AND expires_at > now();
+  WHERE consumed_at IS NULL;
