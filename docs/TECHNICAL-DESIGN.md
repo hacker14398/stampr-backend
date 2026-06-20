@@ -588,11 +588,11 @@ The launch-level definition of done is the **pre-launch checklist** in [spec 11.
 
 ## 14. Current status & divergences to reconcile
 
-**Build stage**: accounts + consents data layers done; HTTP foundation done (ST-36); **OTP + SMS adapter in progress (ST-38)**.
+**Build stage**: accounts + consents data layers done; HTTP foundation done (ST-36); OTP + SMS adapter done (ST-38); **user sessions + password hashing done (ST-40)**; auth HTTP routes next (ST-41).
 
 ### What exists
 
-`cmd/api` · `internal/{config,observability,db,cache,server,wiring}` · `internal/http/{apierr,response,validate,handlers}` · `internal/notify/template` (centralized SMS template catalog + registry) · `internal/sms/{fake,msg91}` + `sms.Provider` · `internal/auth/otp` · `internal/db/migrations/` (`000001`–`000005`) · `internal/domain` · `internal/repo` + `internal/repo/postgres` · `deploy/sql/roles.sql` · `Makefile`, `.env.example`, `docs/api/openapi.yaml`. No auth HTTP routes yet.
+`cmd/api` · `internal/{config,observability,db,cache,server,wiring}` · `internal/http/{apierr,response,validate,handlers}` · `internal/notify/template` (centralized SMS template catalog + registry) · `internal/sms/{fake,msg91}` + `sms.Provider` · `internal/auth/{otp,password,session}` · `internal/db/migrations/` (`000001`–`000005`) · `internal/domain` · `internal/repo` + `internal/repo/postgres` · `deploy/sql/roles.sql` · `Makefile`, `.env.example`, `docs/api/openapi.yaml`. `/api/v1` route group mounts `session.Load`; no auth HTTP handlers yet (ST-41).
 
 ### Known divergences (spec ↔ code) to reconcile as work proceeds
 
@@ -607,7 +607,7 @@ The launch-level definition of done is the **pre-launch checklist** in [spec 11.
 | D7 | Logger | JSON `slog` singleton + scrubbing + standard fields | `internal/observability` JSON logger (service/env/release, `LOG_LEVEL`) + `RequestLogger` middleware + request-scoped logger | Partial — logger, standard fields, and request logging done (ST-33); **sensitive-field scrubbing** still pending |
 | D8 | Migrations / sqlc | golang-migrate files + sqlc queries | golang-migrate wired (Makefile) + migrations `000001`–`000003`; repos hand-written pgx | Partial — migrations + accounts repo done; **sqlc adoption** is a planned fast-follow |
 | D10 | UUID PK generation | spec 03: `uuid_generate_v7()` via `pg_uuidv7` | `gen_random_uuid()` (built-in v4) on `accounts` | Deferred — `pg_uuidv7` unavailable on stock postgres:16 / RDS; revisit UUIDv7 on PG18 or with a vetted function |
-| D9 | Auth secret | session signing keys (`session-keys`) | `JWT_SECRET` removed in reset | **Resolved** (config no longer carries a JWT secret; session keys added with auth slice) |
+| D9 | Auth secret | session signing keys (`session-keys`) | `SESSION_SECRET` (HMAC cookie signing; dev default when `ENV=development`) | **Resolved** (ST-40; Secrets Manager loader still pending per D2) |
 
 These are **not** blockers; they are the reconciliation backlog. The rule stands: code and docs converge in the same PR.
 
@@ -630,6 +630,7 @@ Full register in [spec 12](./spec/12-open-items-and-roadmap.md). Highlights:
 
 | Date | Author | Change |
 |------|--------|--------|
+| 2026-06-20 | — | **User sessions + password hashing (Linear ST-40).** Added `internal/auth/session` — Redis-backed store (`session:user:{id}`, `session:user:account:{accountID}`), HMAC-signed `user_session` cookie (HTTPOnly, Secure outside dev, SameSite=Lax, 30-day sliding TTL), `Load`/`RequireAuth` middleware, `DeleteAllForAccount`. Added `internal/auth/password` (bcrypt cost 12, v1 validation rules). Config: `SESSION_SECRET`, `SESSION_TTL`, `SESSION_COOKIE_*`, `SESSION_SECURE`. Wired via `internal/wiring/session.go`; `/api/v1` mounts `session.Load`. Unit tests (miniredis). Resolves D9 implementation. |
 | 2026-06-20 | — | **Centralized message templates.** Added `internal/notify/template` — logical `Key` constants, in-repo SMS catalog (spec §7.3), `Registry` with preview rendering and `MSG91_FLOW_*` env overrides. `sms.Provider` now takes `template.Key`; fake logs rendered DLT preview text; msg91 resolves flow ids from registry. OTP service maps purpose → template key. |
 | 2026-06-20 | — | **OTP service + SMS adapter (Linear ST-38).** Added migration `000005` (`otp_codes`). Added `internal/sms` (`Provider` interface + sentinel errors), `internal/sms/fake` (dev/test), `internal/sms/msg91` (v5 flow HTTP client), and `internal/wiring` (provider selection from `SMS_PROVIDER`). Added `internal/auth/otp` service (issue/verify; bcrypt-hashed codes; depends on `sms.Provider` + `OTPRepo`). Config: `SMS_PROVIDER`, `MSG91_*`. Switching SMS vendors = env change, not refactor (ADR-005). |
 | 2026-06-20 | — | **Consents data layer (Linear ST-37).** Added migration `000004` (`consent_type` enum + `consents` table with partial active index). Added `internal/domain/consent.go`, `internal/repo/consent.go` (`ConsentRepo`: `Create`/`ListByAccount`/`Revoke`), and `internal/repo/postgres/consent.go` (pgx impl; inet stored, scanned via `::text`). Integration tests cover grant, list history, revoke, and re-grant. |

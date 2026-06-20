@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/itachi47/stampr-backend/internal/auth/session"
 	"github.com/itachi47/stampr-backend/internal/notify/template"
 )
 
@@ -41,10 +42,17 @@ type Config struct {
 	RedisConnectTimeout time.Duration
 
 	// SMS adapter (ADR-005). Provider selected by SMS_PROVIDER; see internal/wiring.
-	SMSProvider       string // fake | msg91
-	MSG91AuthKey      string
-	MSG91SenderID     string
+	SMSProvider        string // fake | msg91
+	MSG91AuthKey       string
+	MSG91SenderID      string
 	MSG91FlowOverrides map[template.Key]string
+
+	// User sessions (Redis, spec §09.2).
+	SessionSecret       string
+	SessionCookieName   string
+	SessionCookieDomain string
+	SessionTTL          time.Duration
+	SessionSecure       bool
 }
 
 // Load reads configuration from environment variables. It returns an error
@@ -99,6 +107,19 @@ func Load() (*Config, error) {
 		return d
 	}
 
+	optBool := func(key string, def bool) bool {
+		v := os.Getenv(key)
+		if v == "" {
+			return def
+		}
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			invalid = append(invalid, key)
+			return def
+		}
+		return b
+	}
+
 	env := opt("ENV", "development")
 
 	cfg := &Config{
@@ -129,6 +150,23 @@ func Load() (*Config, error) {
 		MSG91AuthKey:       os.Getenv("MSG91_AUTH_KEY"),
 		MSG91SenderID:      opt("MSG91_SENDER_ID", ""),
 		MSG91FlowOverrides: loadMSG91FlowOverrides(),
+
+		SessionCookieName:   opt("SESSION_COOKIE_NAME", session.CookieName),
+		SessionCookieDomain: os.Getenv("SESSION_COOKIE_DOMAIN"),
+		SessionTTL:          optDur("SESSION_TTL", 30*24*time.Hour),
+		SessionSecure:       optBool("SESSION_SECURE", env != "development"),
+	}
+
+	if v := os.Getenv("SESSION_SECRET"); v != "" {
+		if len(v) < 32 {
+			invalid = append(invalid, "SESSION_SECRET")
+		} else {
+			cfg.SessionSecret = v
+		}
+	} else if env == "development" {
+		cfg.SessionSecret = devSessionSecret
+	} else {
+		missing = append(missing, "SESSION_SECRET")
 	}
 
 	if cfg.SMSProvider == "msg91" && cfg.MSG91AuthKey == "" {
@@ -179,3 +217,5 @@ func loadMSG91FlowOverrides() map[template.Key]string {
 	}
 	return out
 }
+
+const devSessionSecret = "dev-only-insecure-session-secret-32chars!"

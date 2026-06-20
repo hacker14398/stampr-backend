@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/itachi47/stampr-backend/internal/auth/session"
 	"github.com/itachi47/stampr-backend/internal/config"
 	"github.com/itachi47/stampr-backend/internal/http/response"
 	"github.com/itachi47/stampr-backend/internal/observability"
@@ -19,18 +20,19 @@ import (
 
 // Server wraps the HTTP server and its runtime dependencies.
 type Server struct {
-	cfg    *config.Config
-	logger *slog.Logger
-	pool   *pgxpool.Pool
-	rdb    *redis.Client
-	router chi.Router
+	cfg      *config.Config
+	logger   *slog.Logger
+	pool     *pgxpool.Pool
+	rdb      *redis.Client
+	sessions *session.Store
+	router   chi.Router
 }
 
 // New wires the chi router with base middleware and health routes.
 //
 // Feature route groups are mounted in buildRouter as they are built.
-func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client) *Server {
-	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb}
+func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store) *Server {
+	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb, sessions: sessions}
 	s.router = s.buildRouter()
 	return s
 }
@@ -49,8 +51,14 @@ func (s *Server) buildRouter() chi.Router {
 	r.Get("/healthz", s.handleLiveness)
 	r.Get("/readyz", s.handleReadiness)
 
-	// Feature route groups are mounted here as they are built:
-	// r.Mount("/api/v1/auth", authRoutes(...))
+	// API routes — session loader runs for all /api/v1 handlers (ST-41 adds auth).
+	r.Route("/api/v1", func(r chi.Router) {
+		if s.sessions != nil {
+			r.Use(session.Load(s.sessions))
+		}
+		// r.Mount("/auth", authRoutes(...))
+		// r.With(session.RequireAuth(s.sessions)).Mount("/me", meRoutes(...))
+	})
 
 	return r
 }
