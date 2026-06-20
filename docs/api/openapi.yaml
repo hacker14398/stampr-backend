@@ -1,0 +1,135 @@
+openapi: 3.1.0
+info:
+  title: Stampr Backend API
+  version: 0.1.0
+  description: >
+    Backend API for the Visa Application Portal.
+
+
+    This file is the **source of truth** for the HTTP API. It is maintained
+    spec-first in the repo and synced one-way into Postman (YAML → Postman spec →
+    generated collection). Endpoints are added here as they are built.
+    See `docs/TECHNICAL-DESIGN.md` §6.
+  contact:
+    name: Stampr Engineering
+
+servers:
+  - url: http://localhost:8080
+    description: Local development
+  - url: https://staging-api.example.com
+    description: Staging
+  - url: https://api.example.com
+    description: Production
+
+tags:
+  - name: System
+    description: Health and operational probes.
+
+paths:
+  /healthz:
+    get:
+      tags: [System]
+      operationId: getLiveness
+      summary: Liveness probe
+      description: Returns 200 while the process is running. No authentication.
+      responses:
+        "200":
+          description: Process is alive.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LivenessStatus"
+              example:
+                status: ok
+
+  /readyz:
+    get:
+      tags: [System]
+      operationId: getReadiness
+      summary: Readiness probe
+      description: >
+        Returns 200 only when Postgres and Redis are reachable, otherwise 503.
+        Used by load balancers / orchestrators to gate traffic.
+      responses:
+        "200":
+          description: Dependencies reachable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessStatus"
+              example:
+                status: ready
+                checks:
+                  postgres: ok
+                  redis: ok
+        "503":
+          description: One or more dependencies are unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessStatus"
+              example:
+                status: not_ready
+                checks:
+                  postgres: error
+                  redis: ok
+
+components:
+  schemas:
+    LivenessStatus:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+
+    ReadinessStatus:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready]
+        checks:
+          type: object
+          properties:
+            postgres:
+              type: string
+              enum: [ok, error]
+            redis:
+              type: string
+              enum: [ok, error]
+
+    Error:
+      description: >
+        Canonical error envelope returned by all 4xx/5xx responses. Defined here
+        for reuse as endpoints are added (see TECHNICAL-DESIGN.md §6.1).
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: >
+                Canonical error code: validation_failed, unauthenticated,
+                forbidden, not_found, conflict, idempotency_key_replay,
+                rate_limited, dependency_failure, internal_error.
+            message:
+              type: string
+              description: Human-readable summary.
+            details:
+              type: array
+              items:
+                type: object
+                properties:
+                  field:
+                    type: string
+                  issue:
+                    type: string
+            request_id:
+              type: string
+              description: Correlates with the X-Request-Id response header and logs.
