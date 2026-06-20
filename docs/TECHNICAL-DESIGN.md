@@ -139,12 +139,14 @@ tests/{integration,e2e}/
 The app has been deliberately **reset to a minimal bootable foundation** (ST-001). Domain models, repository interfaces, Postgres stubs, and the worker were removed; they are reintroduced one slice at a time. What exists today:
 
 ```
-cmd/api/main.go        # config → db → redis → server.Run; JSON slog default; graceful shutdown
+cmd/api/main.go              # config → logger → db → redis → server.Run; graceful shutdown
 internal/
-  config/config.go     # env-only loader, fail-fast; ENV, PORT, DATABASE_URL, REDIS_URL only
-  db/db.go             # pgxpool connect + ping
-  cache/cache.go       # go-redis client + ping
-  server/server.go     # chi router; RequestID/RealIP/Recoverer; /healthz + /readyz
+  config/config.go           # env loader (+ .env), fail-fast; core + conn-tuning + LOG_LEVEL
+  observability/logger.go    # JSON slog logger (service/env/release, level)
+  observability/middleware.go# request-logging middleware + request-scoped logger in context
+  db/db.go                   # pgxpool connect (pool tuning, bounded ping)
+  cache/cache.go             # go-redis client (timeouts, bounded ping)
+  server/server.go           # chi router; RequestID/RealIP/RequestLogger/Recoverer; /healthz + /readyz
 ```
 
 Domain, repo, jobs, adapters, and feature routes don't exist yet; an initial bootstrap migration (extensions + `set_updated_at`) has landed under `internal/db/migrations/` ([§4.4](#44-roles-triggers-migrations)), with domain tables arriving alongside their features. Work is tracked in Linear (project *stmapr-backend*). The package layout grows toward the target in [§2.3](#23-target-package-layout-spec-111) as features land.
@@ -492,7 +494,8 @@ Pillars: logs (what happened), metrics (how often/slow), light tracing. Bar: on-
 - **Logging**: structured JSON, one event/line, `slog`. Standard fields: `timestamp, level, message, request_id, service, env, release` + context (`account_id, application_id, staff_user_id, job_id, task_type, route, method, status_code, duration_ms`). Levels: debug (off in prod), info (business events), warn (recoverable), error (single-op failure). No fatal/panic writes — supervisor restarts. Verbose paths sampled 1% in prod; errors always kept. → CloudWatch (30d hot → S3 archive 1y). Sensitive fields scrubbed at emission ([§9.8](#98-dpdp-obligations)).
 - **Metrics**: OpenTelemetry → CloudWatch EMF. Families: process (uptime/mem/goroutines/gc), HTTP (count/duration/size by route+method+status), worker/job (processed/duration/queue_depth/active/retries/dead_letter), DB (query duration, pool in_use/idle/wait), business (`application.created`, `application.state_transitioned`, `payment.captured[.amount_paise]`, `refund.*`, `document.uploaded`, `document.scan.result`, `notification.*`, `auth.*`), external (`external.<provider>.request.{duration_ms,count}`).
 - **Alarms** (examples): `critical` queue depth >1000 for 5min → page; `document.scan.infected` >0 → ops alert; 5xx rate >1% over 5min → page; refund/webhook DLQ growth → alert.
-- **Runbooks** live in `docs/runbooks/`; incident severities SEV-1..4 (spec 9.17). Current logging is a plain `slog.NewTextHandler` to stdout — to be upgraded to JSON + scrubbing + standard fields ([§14](#14-current-status--divergences-to-reconcile)).
+- **Runbooks** live in `docs/runbooks/`; incident severities SEV-1..4 (spec 9.17).
+- **Implemented**: `internal/observability` provides a JSON `slog` logger with base fields (`service`, `env`, `release`) and a configurable `LOG_LEVEL`, plus `RequestLogger` middleware that emits one structured line per request (`request_id`, `method`, `path`, `status`, `duration_ms`, `bytes`, `ip`) and injects a request-scoped logger (carrying `request_id`) into the context via `observability.LoggerFrom(ctx)`. Health probes are excluded from the access log. **Still pending**: sensitive-field scrubbing, metrics/OTel, Sentry.
 
 ---
 
@@ -581,7 +584,7 @@ The launch-level definition of done is the **pre-launch checklist** in [spec 11.
 
 ### What exists
 
-`cmd/api` (config → db → redis → chi server; JSON `slog` default; graceful shutdown; `/healthz` + `/readyz`) · `internal/{config,db,cache,server}` · `internal/db/migrations/` (`000001` bootstrap) · `deploy/sql/roles.sql` · `Makefile`, `.env.example`. No feature/domain code yet.
+`cmd/api` (config → logger → db → redis → chi server; graceful shutdown; structured request logging; `/healthz` + `/readyz`) · `internal/{config,observability,db,cache,server}` · `internal/db/migrations/` (`000001` bootstrap) · `deploy/sql/roles.sql` · `Makefile`, `.env.example`. No feature/domain code yet.
 
 ### Known divergences (spec ↔ code) to reconcile as work proceeds
 
@@ -593,7 +596,7 @@ The launch-level definition of done is the **pre-launch checklist** in [spec 11.
 | D4 | Health endpoints | `/healthz` + `/readyz` (+`/metrics`) | `/healthz` + `/readyz` implemented | **Resolved** (metrics endpoint still pending) |
 | D5 | Worker / queues | worker binary, 4 queues incl. `notifications` | worker removed | Deferred — reintroduce in ST-006 with 4-queue topology per §7.1 |
 | D6 | Package layout | `internal/http/{handlers,middleware,admin}`, domain service packages | flat `internal/{config,db,cache,server}` | Open — grow into target layout as features land |
-| D7 | Logger | JSON `slog` singleton + scrubbing + standard fields | JSON `slog` set as default in `cmd/api` | Partial — dedicated `internal/observability` logger + scrubbing + request logging middleware pending (ST-004) |
+| D7 | Logger | JSON `slog` singleton + scrubbing + standard fields | `internal/observability` JSON logger (service/env/release, `LOG_LEVEL`) + `RequestLogger` middleware + request-scoped logger | Partial — logger, standard fields, and request logging done (ST-33); **sensitive-field scrubbing** still pending |
 | D8 | Migrations / sqlc | golang-migrate files + sqlc queries | golang-migrate wired (Makefile) + bootstrap migration `000001` | Partial — tooling + bootstrap done; domain migrations land with their features; sqlc pending |
 | D9 | Auth secret | session signing keys (`session-keys`) | `JWT_SECRET` removed in reset | **Resolved** (config no longer carries a JWT secret; session keys added with auth slice) |
 
@@ -618,6 +621,7 @@ Full register in [spec 12](./spec/12-open-items-and-roadmap.md). Highlights:
 
 | Date | Author | Change |
 |------|--------|--------|
+| 2026-06-20 | — | **Structured request logging + observability logger (Linear ST-33).** Added `internal/observability`: JSON `slog` logger with base fields (`service`/`env`/`release`) and configurable `LOG_LEVEL` (`NewLogger`), and `RequestLogger` middleware emitting one structured line per request (`request_id`, `method`, `path`, `status`, `duration_ms`, `bytes`, `ip`) + a request-scoped logger in context (`LoggerFrom`). Wired into the chi router (RequestID → RealIP → RequestLogger → Recoverer); health probes excluded. Moved logger setup out of `main`. Added `LOG_LEVEL` config. Advances D7 (scrubbing still pending). |
 | 2026-06-20 | — | **Rescoped ST-32 to migration setup only.** Removed the accounts enum (`000002`) and `accounts` table (`000003`) migrations — they return with the accounts feature. Kept the tooling + bootstrap `000001`. Dropped divergence D10 (the UUID-generation choice returns with the `accounts` table). Added a top-level `README.md` (prerequisites + quick start: docker compose → `.env` → `migrate-up` → `run/api` → health checks). |
 | 2026-06-20 | — | **Migrations (Linear ST-32).** Wired golang-migrate via Makefile (`migrate-up/down/version/create/force`; `.env` auto-included; `MIGRATE_DATABASE_URL` → `migration_role`, else `DATABASE_URL`). Added `internal/db/migrations/` `000001` (citext + pgcrypto, `set_updated_at`), `000002` (account enums), `000003` (`accounts` table + checks/indexes/updated_at trigger), each with `.down`. Added `deploy/sql/roles.sql`. Established `dev` integration branch + `feature/ST-<n>-…` branch convention (§12.1). Removed `tasks.md` (Linear is the tracker); gitignored `.claude/`. |
 | 2026-06-20 | — | Exposed all remaining DB/Redis pool knobs as optional env vars (`DB_MIN_CONNS`, `DB_MAX_CONN_LIFETIME`, `DB_MAX_CONN_IDLE_TIME`, `DB_HEALTH_CHECK_PERIOD`, `REDIS_MIN_IDLE_CONNS`, `REDIS_DIAL_TIMEOUT`, `REDIS_READ_TIMEOUT`, `REDIS_WRITE_TIMEOUT`) with the same defaults; documented all of them in `.env.example` and `.env`. Connection tuning is now fully env-driven. |

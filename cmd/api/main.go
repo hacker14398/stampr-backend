@@ -10,18 +10,28 @@ import (
 	"github.com/itachi47/stampr-backend/internal/cache"
 	"github.com/itachi47/stampr-backend/internal/config"
 	"github.com/itachi47/stampr-backend/internal/db"
+	"github.com/itachi47/stampr-backend/internal/observability"
 	"github.com/itachi47/stampr-backend/internal/server"
 )
 
-func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	slog.SetDefault(logger)
+// release is the build identifier, overridable at build time via
+// -ldflags "-X main.release=<git-sha>".
+var release = "dev"
 
+func main() {
 	cfg, err := config.Load()
 	if err != nil {
-		logger.Error("config error", "err", err)
+		// Logger isn't configured yet; the slog default is fine for a fatal.
+		slog.Error("config error", "err", err)
 		os.Exit(1)
 	}
+
+	logger := observability.NewLogger(observability.Options{
+		Service: "api",
+		Env:     cfg.Env,
+		Release: release,
+		Level:   cfg.LogLevel,
+	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -57,12 +67,12 @@ func main() {
 	}
 	defer rdb.Close()
 
-	srv := server.New(cfg, pool, rdb)
+	srv := server.New(cfg, logger, pool, rdb)
 
-	slog.Info("starting API server", "port", cfg.Port, "env", cfg.Env)
+	logger.Info("starting API server", "port", cfg.Port, "env", cfg.Env)
 	if err := srv.Run(ctx); err != nil {
 		logger.Error("server error", "err", err)
 		os.Exit(1)
 	}
-	slog.Info("server stopped cleanly")
+	logger.Info("server stopped cleanly")
 }

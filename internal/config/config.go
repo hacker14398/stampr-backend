@@ -15,8 +15,9 @@ import (
 // production-sane default shown in Load. New settings (AWS, Razorpay, MSG91,
 // encryption keys, etc.) are added here step by step as their features land.
 type Config struct {
-	Env  string // development | staging | production
-	Port string
+	Env      string // development | staging | production
+	Port     string
+	LogLevel string // debug | info | warn | error
 
 	DatabaseURL string
 	RedisURL    string
@@ -90,9 +91,12 @@ func Load() (*Config, error) {
 		return d
 	}
 
+	env := opt("ENV", "development")
+
 	cfg := &Config{
-		Env:  opt("ENV", "development"),
-		Port: opt("PORT", "8080"),
+		Env:      env,
+		Port:     opt("PORT", "8080"),
+		LogLevel: opt("LOG_LEVEL", defaultLogLevel(env)),
 
 		DatabaseURL: req("DATABASE_URL"),
 		RedisURL:    req("REDIS_URL"),
@@ -127,4 +131,12 @@ func Load() (*Config, error) {
 // IsProd reports whether the app is running in the production environment.
 func (c *Config) IsProd() bool {
 	return c.Env == "production"
+}
+
+// defaultLogLevel is debug locally, info in staging/production.
+func defaultLogLevel(env string) string {
+	if env == "production" || env == "staging" {
+		return "info"
+	}
+	return "debug"
 }
