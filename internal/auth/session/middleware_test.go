@@ -62,3 +62,17 @@ func TestRequireAuth(t *testing.T) {
 	}
 	_ = sess
 }
+
+func TestClientIP(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "[::1]:53038"
+	if got := session.ClientIP(req); got != "::1" {
+		t.Fatalf("got %q, want ::1", got)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req2.RemoteAddr = "127.0.0.1:8080"
+	if got := session.ClientIP(req2); got != "127.0.0.1" {
+		t.Fatalf("got %q, want 127.0.0.1", got)
+	}
+}

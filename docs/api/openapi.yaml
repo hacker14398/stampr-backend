@@ -24,6 +24,8 @@ servers:
 tags:
   - name: System
     description: Health and operational probes.
+  - name: Auth
+    description: User authentication (signup, OTP verification).
 
 paths:
   /healthz:
@@ -73,6 +75,74 @@ paths:
                 checks:
                   postgres: error
                   redis: ok
+
+  /api/v1/auth/signup:
+    post:
+      tags: [Auth]
+      operationId: postAuthSignup
+      summary: Create account and send phone OTP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignupRequest"
+      responses:
+        "201":
+          description: Account created; OTP sent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignupResponse"
+        "400":
+          description: Validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Email or phone already in use.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/auth/verify-otp:
+    post:
+      tags: [Auth]
+      operationId: postAuthVerifyOTP
+      summary: Verify phone OTP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyOTPRequest"
+      responses:
+        "200":
+          description: OTP verified; sets user_session cookie when purpose=signup.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyOTPResponse"
+        "400":
+          description: Validation failed or invalid OTP code.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No active OTP.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Too many incorrect OTP attempts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
 components:
   schemas:
@@ -133,3 +203,79 @@ components:
             request_id:
               type: string
               description: Correlates with the X-Request-Id response header and logs.
+
+    SignupRequest:
+      type: object
+      required: [account_type, email, phone, password, consents]
+      properties:
+        account_type:
+          type: string
+          enum: [individual, business]
+        email:
+          type: string
+          format: email
+        phone:
+          type: string
+          description: E.164 format (e.g. +919876543210)
+        password:
+          type: string
+          minLength: 8
+        business_legal_name:
+          type: string
+        business_gstin:
+          type: string
+        business_pan:
+          type: string
+        consents:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConsentInput"
+
+    ConsentInput:
+      type: object
+      required: [type, version, granted]
+      properties:
+        type:
+          type: string
+          enum: [processing, embassy_sharing, marketing_email, marketing_sms]
+        version:
+          type: string
+        granted:
+          type: boolean
+
+    SignupResponse:
+      type: object
+      required: [account_id, phone_otp_sent_at, next_step]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        phone_otp_sent_at:
+          type: string
+          format: date-time
+        next_step:
+          type: string
+          enum: [verify_phone_otp]
+
+    VerifyOTPRequest:
+      type: object
+      required: [phone, code, purpose]
+      properties:
+        phone:
+          type: string
+        code:
+          type: string
+          pattern: "^[0-9]{6}$"
+        purpose:
+          type: string
+          enum: [signup, password_change]
+
+    VerifyOTPResponse:
+      type: object
+      required: [verified]
+      properties:
+        verified:
+          type: boolean
+        session_id:
+          type: string
+          description: Present when purpose=signup (session created).

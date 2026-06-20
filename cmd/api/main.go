@@ -70,12 +70,13 @@ func main() {
 
 	sessions := wiring.UserSessionStore(cfg, rdb)
 
-	if _, err := wiring.SMSProvider(cfg, logger); err != nil {
-		logger.Error("sms provider wiring failed", "err", err)
+	auth, err := wiring.AuthHandler(cfg, logger, pool, sessions)
+	if err != nil {
+		logger.Error("auth wiring failed", "err", err)
 		os.Exit(1)
 	}
 
-	srv := server.New(cfg, logger, pool, rdb, sessions)
+	srv := server.New(cfg, logger, pool, rdb, sessions, auth)
 
 	logger.Info("starting API server", "port", cfg.Port)
 	if err := srv.Run(ctx); err != nil {

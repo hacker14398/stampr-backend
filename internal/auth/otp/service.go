@@ -22,10 +22,10 @@ import (
 )
 
 const (
-	defaultTTL       = 10 * time.Minute
-	defaultMaxTries  = 5
-	bcryptCost       = 10
-	codeDigits       = 6
+	defaultTTL      = 10 * time.Minute
+	defaultMaxTries = 5
+	bcryptCost      = 10
+	codeDigits      = 6
 )
 
 // Service issues and verifies phone OTPs.
@@ -97,7 +97,7 @@ func (s *Service) Verify(ctx context.Context, phone string, purpose domain.OTPPu
 	if err := bcrypt.CompareHashAndPassword([]byte(row.CodeHash), []byte(code)); err != nil {
 		_ = s.repo.IncrementAttempts(ctx, row.ID)
 		if row.Attempts+1 >= row.MaxAttempts {
-			return apierr.ValidationFailed("too many incorrect attempts", nil)
+			return apierr.Conflict("too many incorrect OTP attempts")
 		}
 		return apierr.ValidationFailed("invalid OTP code", nil)
 	}

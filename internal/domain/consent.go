@@ -20,15 +20,15 @@ const (
 // Consent records one grant of a specific consent type with the exact text
 // shown to the user at grant time (DPDP version snapshot).
 type Consent struct {
-	ID              uuid.UUID
-	AccountID       uuid.UUID
-	ConsentType     ConsentType
-	ConsentVersion  string
-	GrantedAt       time.Time
-	RevokedAt       *time.Time
-	TextSnapshot    string
-	IPAddress       *string
-	UserAgent       *string
+	ID             uuid.UUID
+	AccountID      uuid.UUID
+	ConsentType    ConsentType
+	ConsentVersion string
+	GrantedAt      time.Time
+	RevokedAt      *time.Time
+	TextSnapshot   string
+	IPAddress      *string
+	UserAgent      *string
 }
 
 // IsActive reports whether the consent has not been revoked.
