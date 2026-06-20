@@ -588,11 +588,11 @@ The launch-level definition of done is the **pre-launch checklist** in [spec 11.
 
 ## 14. Current status & divergences to reconcile
 
-**Build stage**: accounts data layer done (ST-34); HTTP foundation done (ST-36); **consents data layer in progress (ST-37)**. Auth handlers and feature logic are next.
+**Build stage**: accounts + consents data layers done; HTTP foundation done (ST-36); **OTP + SMS adapter in progress (ST-38)**.
 
 ### What exists
 
-`cmd/api` (config → logger → db → redis → chi server; graceful shutdown; structured request logging; `/healthz` + `/readyz`) · `internal/{config,observability,db,cache,server}` · `internal/http/{apierr,response,validate,handlers}` · `internal/db/migrations/` (`000001`–`000004`) · `internal/domain` (`Account`, `Consent`) · `internal/repo` (`AccountRepo`, `ConsentRepo`) + `internal/repo/postgres` (pgx impl) · `deploy/sql/roles.sql` · `Makefile`, `.env.example`, `docs/api/openapi.yaml`. No auth/feature HTTP routes yet.
+`cmd/api` · `internal/{config,observability,db,cache,server,wiring}` · `internal/http/{apierr,response,validate,handlers}` · `internal/notify/template` (centralized SMS template catalog + registry) · `internal/sms/{fake,msg91}` + `sms.Provider` · `internal/auth/otp` · `internal/db/migrations/` (`000001`–`000005`) · `internal/domain` · `internal/repo` + `internal/repo/postgres` · `deploy/sql/roles.sql` · `Makefile`, `.env.example`, `docs/api/openapi.yaml`. No auth HTTP routes yet.
 
 ### Known divergences (spec ↔ code) to reconcile as work proceeds
 
@@ -630,6 +630,8 @@ Full register in [spec 12](./spec/12-open-items-and-roadmap.md). Highlights:
 
 | Date | Author | Change |
 |------|--------|--------|
+| 2026-06-20 | — | **Centralized message templates.** Added `internal/notify/template` — logical `Key` constants, in-repo SMS catalog (spec §7.3), `Registry` with preview rendering and `MSG91_FLOW_*` env overrides. `sms.Provider` now takes `template.Key`; fake logs rendered DLT preview text; msg91 resolves flow ids from registry. OTP service maps purpose → template key. |
+| 2026-06-20 | — | **OTP service + SMS adapter (Linear ST-38).** Added migration `000005` (`otp_codes`). Added `internal/sms` (`Provider` interface + sentinel errors), `internal/sms/fake` (dev/test), `internal/sms/msg91` (v5 flow HTTP client), and `internal/wiring` (provider selection from `SMS_PROVIDER`). Added `internal/auth/otp` service (issue/verify; bcrypt-hashed codes; depends on `sms.Provider` + `OTPRepo`). Config: `SMS_PROVIDER`, `MSG91_*`. Switching SMS vendors = env change, not refactor (ADR-005). |
 | 2026-06-20 | — | **Consents data layer (Linear ST-37).** Added migration `000004` (`consent_type` enum + `consents` table with partial active index). Added `internal/domain/consent.go`, `internal/repo/consent.go` (`ConsentRepo`: `Create`/`ListByAccount`/`Revoke`), and `internal/repo/postgres/consent.go` (pgx impl; inet stored, scanned via `::text`). Integration tests cover grant, list history, revoke, and re-grant. |
 | 2026-06-20 | — | **HTTP foundation (Linear ST-36).** Added `internal/http/apierr` (canonical error codes + `Map` from `repo.ErrNotFound`/`ErrConflict`), `internal/http/response` (JSON success + standard error envelope with `request_id`), `internal/http/validate` (shared `go-playground/validator` instance), and `internal/http/handlers` (`DecodeJSON`, `DecodeAndValidate`, `WriteError`). Health handlers now use `response.WriteJSON`. Unit tests for error mapping, envelope shape, validation, and decode helpers. Advances D6. |
 | 2026-06-20 | — | **API docs spec-first (Linear ST-35).** Added `docs/api/openapi.yaml` (OpenAPI 3.1) as the source of truth — documents `/healthz`, `/readyz`, and the shared `Error` envelope. Created the Postman spec *Stampr Backend API* (`53a5e2ed…`) in the **stampr** workspace and generated a collection. Sync is one-way (YAML → Postman). Workflow documented in §6.0. |
