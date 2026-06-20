@@ -14,11 +14,13 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/itachi47/stampr-backend/internal/config"
+	"github.com/itachi47/stampr-backend/internal/observability"
 )
 
 // Server wraps the HTTP server and its runtime dependencies.
 type Server struct {
 	cfg    *config.Config
+	logger *slog.Logger
 	pool   *pgxpool.Pool
 	rdb    *redis.Client
 	router chi.Router
@@ -27,8 +29,8 @@ type Server struct {
 // New wires the chi router with base middleware and health routes.
 //
 // Feature route groups are mounted in buildRouter as they are built.
-func New(cfg *config.Config, pool *pgxpool.Pool, rdb *redis.Client) *Server {
-	s := &Server{cfg: cfg, pool: pool, rdb: rdb}
+func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client) *Server {
+	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb}
 	s.router = s.buildRouter()
 	return s
 }
@@ -36,8 +38,11 @@ func New(cfg *config.Config, pool *pgxpool.Pool, rdb *redis.Client) *Server {
 func (s *Server) buildRouter() chi.Router {
 	r := chi.NewRouter()
 
+	// Order matters: request ID first so it's available to the logger; the
+	// access logger wraps (and therefore records) the recoverer's 500s.
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
+	r.Use(observability.RequestLogger(s.logger, "/healthz", "/readyz"))
 	r.Use(middleware.Recoverer)
 
 	// Liveness and readiness probes. No auth.
