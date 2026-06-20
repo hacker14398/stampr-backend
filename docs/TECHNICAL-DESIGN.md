@@ -149,7 +149,7 @@ internal/
   server/server.go           # chi router; RequestID/RealIP/RequestLogger/Recoverer; /healthz + /readyz
 ```
 
-Domain, repo, jobs, adapters, and feature routes don't exist yet; an initial bootstrap migration (extensions + `set_updated_at`) has landed under `internal/db/migrations/` ([§4.4](#44-roles-triggers-migrations)), with domain tables arriving alongside their features. Work is tracked in Linear (project *stmapr-backend*). The package layout grows toward the target in [§2.3](#23-target-package-layout-spec-111) as features land.
+The first domain slice has begun: the `accounts` data layer (`internal/domain/account.go`, the `AccountRepo` interface in `internal/repo`, and a pgx implementation in `internal/repo/postgres`) plus its migrations. Jobs, adapters, HTTP handlers, and other tables don't exist yet. Work is tracked in Linear (project *stmapr-backend*). The package layout grows toward the target in [§2.3](#23-target-package-layout-spec-111) as features land.
 
 ### 2.5 Request lifecycle (HTTP)
 
@@ -247,7 +247,7 @@ Target scheme: AWS Encryption SDK envelope encryption, KMS-managed CMK, per-fiel
 - **Triggers**: `updated_at` maintenance; worker-assignment country validation; (optional v2) DB-level state-transition validation.
 - **Migrations**: `golang-migrate`, files `internal/db/migrations/NNNNN_*.up.sql` / `.down.sql`. One logical change per migration. Up migrations must be safe on a live DB (add nullable → backfill → constrain). Down migrations written but **not auto-run in prod** — forward-fix is the rollback strategy. See [§12.4](#124-database-migrations).
 
-> **Status**: migration tooling (golang-migrate) is wired via Makefile targets (`migrate-up`/`-down`/`-create`/`-version`/`-force`), with one bootstrap migration `000001` (citext + pgcrypto extensions + `set_updated_at`). `deploy/sql/roles.sql` provisions `app_role`/`migration_role`. Domain tables, enums, and triggers are added with their features (e.g. `accounts` lands with the accounts slice). The Makefile auto-includes `.env`; migrations use `MIGRATE_DATABASE_URL` (→ `migration_role`) if set, else `DATABASE_URL`.
+> **Status**: migration tooling (golang-migrate) is wired via Makefile targets (`migrate-up`/`-down`/`-create`/`-version`/`-force`). Migrations: `000001` bootstrap (citext + pgcrypto + `set_updated_at`), `000002` account enums, `000003` `accounts` table (checks, indexes, updated_at trigger). `deploy/sql/roles.sql` provisions `app_role`/`migration_role`. Further tables/enums/triggers land with their features. The Makefile auto-includes `.env`; migrations use `MIGRATE_DATABASE_URL` (→ `migration_role`) if set, else `DATABASE_URL`. Repos are hand-written pgx for now; sqlc adoption is a planned fast-follow.
 
 ---
 
@@ -584,7 +584,7 @@ The launch-level definition of done is the **pre-launch checklist** in [spec 11.
 
 ### What exists
 
-`cmd/api` (config → logger → db → redis → chi server; graceful shutdown; structured request logging; `/healthz` + `/readyz`) · `internal/{config,observability,db,cache,server}` · `internal/db/migrations/` (`000001` bootstrap) · `deploy/sql/roles.sql` · `Makefile`, `.env.example`. No feature/domain code yet.
+`cmd/api` (config → logger → db → redis → chi server; graceful shutdown; structured request logging; `/healthz` + `/readyz`) · `internal/{config,observability,db,cache,server}` · `internal/db/migrations/` (`000001`–`000003`) · `internal/domain` (`Account`) · `internal/repo` (`AccountRepo`) + `internal/repo/postgres` (pgx impl) · `deploy/sql/roles.sql` · `Makefile`, `.env.example`. First domain slice (accounts data layer) in progress; no HTTP handlers yet.
 
 ### Known divergences (spec ↔ code) to reconcile as work proceeds
 
@@ -597,7 +597,8 @@ The launch-level definition of done is the **pre-launch checklist** in [spec 11.
 | D5 | Worker / queues | worker binary, 4 queues incl. `notifications` | worker removed | Deferred — reintroduce in ST-006 with 4-queue topology per §7.1 |
 | D6 | Package layout | `internal/http/{handlers,middleware,admin}`, domain service packages | flat `internal/{config,db,cache,server}` | Open — grow into target layout as features land |
 | D7 | Logger | JSON `slog` singleton + scrubbing + standard fields | `internal/observability` JSON logger (service/env/release, `LOG_LEVEL`) + `RequestLogger` middleware + request-scoped logger | Partial — logger, standard fields, and request logging done (ST-33); **sensitive-field scrubbing** still pending |
-| D8 | Migrations / sqlc | golang-migrate files + sqlc queries | golang-migrate wired (Makefile) + bootstrap migration `000001` | Partial — tooling + bootstrap done; domain migrations land with their features; sqlc pending |
+| D8 | Migrations / sqlc | golang-migrate files + sqlc queries | golang-migrate wired (Makefile) + migrations `000001`–`000003`; repos hand-written pgx | Partial — migrations + accounts repo done; **sqlc adoption** is a planned fast-follow |
+| D10 | UUID PK generation | spec 03: `uuid_generate_v7()` via `pg_uuidv7` | `gen_random_uuid()` (built-in v4) on `accounts` | Deferred — `pg_uuidv7` unavailable on stock postgres:16 / RDS; revisit UUIDv7 on PG18 or with a vetted function |
 | D9 | Auth secret | session signing keys (`session-keys`) | `JWT_SECRET` removed in reset | **Resolved** (config no longer carries a JWT secret; session keys added with auth slice) |
 
 These are **not** blockers; they are the reconciliation backlog. The rule stands: code and docs converge in the same PR.
@@ -621,6 +622,7 @@ Full register in [spec 12](./spec/12-open-items-and-roadmap.md). Highlights:
 
 | Date | Author | Change |
 |------|--------|--------|
+| 2026-06-20 | — | **Accounts data layer (Linear ST-34).** Re-added migrations `000002` (account enums) + `000003` (`accounts` table, with `gen_random_uuid()` PK — D10 returns). Added `internal/domain/account.go` (`Account` + enums), `internal/repo` (`AccountRepo` interface, `ErrNotFound`/`ErrConflict`), and `internal/repo/postgres/account.go` (pgx impl: `Create`/`GetByID`/`GetByEmail`/`GetByPhone`/`Update`; unique-violation → `ErrConflict`, no-rows → `ErrNotFound`; UUID/citext handled via text casts to avoid pgx type registration). Re-added `google/uuid` dep. Tests: unit (`mapWriteErr`, `marshalAddress`) + build-tagged integration (`TEST_DATABASE_URL`). Repo is hand-written pgx; sqlc is a planned fast-follow. |
 | 2026-06-20 | — | **Structured request logging + observability logger (Linear ST-33).** Added `internal/observability`: JSON `slog` logger with base fields (`service`/`env`/`release`) and configurable `LOG_LEVEL` (`NewLogger`), and `RequestLogger` middleware emitting one structured line per request (`request_id`, `method`, `path`, `status`, `duration_ms`, `bytes`, `ip`) + a request-scoped logger in context (`LoggerFrom`). Wired into the chi router (RequestID → RealIP → RequestLogger → Recoverer); health probes excluded. Moved logger setup out of `main`. Added `LOG_LEVEL` config. Advances D7 (scrubbing still pending). |
 | 2026-06-20 | — | **Rescoped ST-32 to migration setup only.** Removed the accounts enum (`000002`) and `accounts` table (`000003`) migrations — they return with the accounts feature. Kept the tooling + bootstrap `000001`. Dropped divergence D10 (the UUID-generation choice returns with the `accounts` table). Added a top-level `README.md` (prerequisites + quick start: docker compose → `.env` → `migrate-up` → `run/api` → health checks). |
 | 2026-06-20 | — | **Migrations (Linear ST-32).** Wired golang-migrate via Makefile (`migrate-up/down/version/create/force`; `.env` auto-included; `MIGRATE_DATABASE_URL` → `migration_role`, else `DATABASE_URL`). Added `internal/db/migrations/` `000001` (citext + pgcrypto, `set_updated_at`), `000002` (account enums), `000003` (`accounts` table + checks/indexes/updated_at trigger), each with `.down`. Added `deploy/sql/roles.sql`. Established `dev` integration branch + `feature/ST-<n>-…` branch convention (§12.1). Removed `tasks.md` (Linear is the tracker); gitignored `.claude/`. |
