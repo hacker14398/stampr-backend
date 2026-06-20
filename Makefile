@@ -9,7 +9,7 @@ MIGRATIONS_DIR := internal/db/migrations
 # locally they fall back to DATABASE_URL (the docker-compose superuser).
 MIGRATE_DB := $(if $(MIGRATE_DATABASE_URL),$(MIGRATE_DATABASE_URL),$(DATABASE_URL))
 
-.PHONY: run/api build test lint deps \
+.PHONY: run/api build test test/unit test/integration test/all lint deps \
 	migrate-up migrate-down migrate-version migrate-create migrate-force
 
 run/api:
@@ -18,8 +18,21 @@ run/api:
 build:
 	go build -o bin/api ./cmd/api
 
-test:
-	go test ./...
+# Default: fast unit tests with verbose output (no Postgres required).
+test: test/unit
+
+test/unit:
+	@echo "=== unit tests ==="
+	go test -v -count=1 ./...
+
+# Integration tests (Postgres + migrations). Uses TEST_DATABASE_URL or DATABASE_URL from .env.
+test/integration:
+	@echo "=== integration tests (requires: docker compose up, make migrate-up) ==="
+	@test -n "$(DATABASE_URL)" || (echo "error: DATABASE_URL not set — copy .env.example to .env"; exit 1)
+	TEST_DATABASE_URL="$${TEST_DATABASE_URL:-$(DATABASE_URL)}" \
+		go test -v -count=1 -tags=integration ./...
+
+test/all: test/unit test/integration
 
 lint:
 	golangci-lint run ./...
