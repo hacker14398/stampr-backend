@@ -69,7 +69,7 @@ func main() {
 
 	srv := server.New(cfg, logger, pool, rdb)
 
-	logger.Info("starting API server", "port", cfg.Port, "env", cfg.Env)
+	logger.Info("starting API server", "port", cfg.Port)
 	if err := srv.Run(ctx); err != nil {
 		logger.Error("server error", "err", err)
 		os.Exit(1)

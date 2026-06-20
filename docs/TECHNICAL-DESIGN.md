@@ -588,11 +588,11 @@ The launch-level definition of done is the **pre-launch checklist** in [spec 11.
 
 ## 14. Current status & divergences to reconcile
 
-**Build stage**: ST-001 — **minimal bootable foundation**. The earlier scaffold (domain models, repo interfaces, Postgres stubs, worker) was **removed on purpose** so we build back up one slice at a time. The API boots, connects to Postgres and Redis, and serves `/healthz` + `/readyz`. There is no feature logic, no schema, no jobs yet.
+**Build stage**: accounts data layer done (ST-34); **HTTP foundation in place (ST-36)**. The API boots, connects to Postgres and Redis, and serves `/healthz` + `/readyz`. Auth handlers and feature logic are next.
 
 ### What exists
 
-`cmd/api` (config → logger → db → redis → chi server; graceful shutdown; structured request logging; `/healthz` + `/readyz`) · `internal/{config,observability,db,cache,server}` · `internal/db/migrations/` (`000001`–`000003`) · `internal/domain` (`Account`) · `internal/repo` (`AccountRepo`) + `internal/repo/postgres` (pgx impl) · `deploy/sql/roles.sql` · `Makefile`, `.env.example`. First domain slice (accounts data layer) in progress; no HTTP handlers yet.
+`cmd/api` (config → logger → db → redis → chi server; graceful shutdown; structured request logging; `/healthz` + `/readyz`) · `internal/{config,observability,db,cache,server}` · `internal/http/{apierr,response,validate,handlers}` (canonical error envelope, struct validation, decode/write helpers) · `internal/db/migrations/` (`000001`–`000003`) · `internal/domain` (`Account`) · `internal/repo` (`AccountRepo`) + `internal/repo/postgres` (pgx impl) · `deploy/sql/roles.sql` · `Makefile`, `.env.example`, `docs/api/openapi.yaml`. No auth/feature HTTP routes yet.
 
 ### Known divergences (spec ↔ code) to reconcile as work proceeds
 
@@ -603,7 +603,7 @@ The launch-level definition of done is the **pre-launch checklist** in [spec 11.
 | D3 | Field encryption | AWS Encryption SDK + KMS envelope | not present (raw `ENCRYPTION_KEY` removed in reset) | Deferred — introduce `internal/crypto` over KMS with the applicants slice |
 | D4 | Health endpoints | `/healthz` + `/readyz` (+`/metrics`) | `/healthz` + `/readyz` implemented | **Resolved** (metrics endpoint still pending) |
 | D5 | Worker / queues | worker binary, 4 queues incl. `notifications` | worker removed | Deferred — reintroduce in ST-006 with 4-queue topology per §7.1 |
-| D6 | Package layout | `internal/http/{handlers,middleware,admin}`, domain service packages | flat `internal/{config,db,cache,server}` | Open — grow into target layout as features land |
+| D6 | Package layout | `internal/http/{handlers,middleware,admin}`, domain service packages | `internal/http/{apierr,response,validate,handlers}` added (ST-36); feature handler subpackages pending | Partial — HTTP foundation done; auth handlers next |
 | D7 | Logger | JSON `slog` singleton + scrubbing + standard fields | `internal/observability` JSON logger (service/env/release, `LOG_LEVEL`) + `RequestLogger` middleware + request-scoped logger | Partial — logger, standard fields, and request logging done (ST-33); **sensitive-field scrubbing** still pending |
 | D8 | Migrations / sqlc | golang-migrate files + sqlc queries | golang-migrate wired (Makefile) + migrations `000001`–`000003`; repos hand-written pgx | Partial — migrations + accounts repo done; **sqlc adoption** is a planned fast-follow |
 | D10 | UUID PK generation | spec 03: `uuid_generate_v7()` via `pg_uuidv7` | `gen_random_uuid()` (built-in v4) on `accounts` | Deferred — `pg_uuidv7` unavailable on stock postgres:16 / RDS; revisit UUIDv7 on PG18 or with a vetted function |
@@ -630,6 +630,7 @@ Full register in [spec 12](./spec/12-open-items-and-roadmap.md). Highlights:
 
 | Date | Author | Change |
 |------|--------|--------|
+| 2026-06-20 | — | **HTTP foundation (Linear ST-36).** Added `internal/http/apierr` (canonical error codes + `Map` from `repo.ErrNotFound`/`ErrConflict`), `internal/http/response` (JSON success + standard error envelope with `request_id`), `internal/http/validate` (shared `go-playground/validator` instance), and `internal/http/handlers` (`DecodeJSON`, `DecodeAndValidate`, `WriteError`). Health handlers now use `response.WriteJSON`. Unit tests for error mapping, envelope shape, validation, and decode helpers. Advances D6. |
 | 2026-06-20 | — | **API docs spec-first (Linear ST-35).** Added `docs/api/openapi.yaml` (OpenAPI 3.1) as the source of truth — documents `/healthz`, `/readyz`, and the shared `Error` envelope. Created the Postman spec *Stampr Backend API* (`53a5e2ed…`) in the **stampr** workspace and generated a collection. Sync is one-way (YAML → Postman). Workflow documented in §6.0. |
 | 2026-06-20 | — | **Accounts data layer (Linear ST-34).** Re-added migrations `000002` (account enums) + `000003` (`accounts` table, with `gen_random_uuid()` PK — D10 returns). Added `internal/domain/account.go` (`Account` + enums), `internal/repo` (`AccountRepo` interface, `ErrNotFound`/`ErrConflict`), and `internal/repo/postgres/account.go` (pgx impl: `Create`/`GetByID`/`GetByEmail`/`GetByPhone`/`Update`; unique-violation → `ErrConflict`, no-rows → `ErrNotFound`; UUID/citext handled via text casts to avoid pgx type registration). Re-added `google/uuid` dep. Tests: unit (`mapWriteErr`, `marshalAddress`) + build-tagged integration (`TEST_DATABASE_URL`). Repo is hand-written pgx; sqlc is a planned fast-follow. |
 | 2026-06-20 | — | **Structured request logging + observability logger (Linear ST-33).** Added `internal/observability`: JSON `slog` logger with base fields (`service`/`env`/`release`) and configurable `LOG_LEVEL` (`NewLogger`), and `RequestLogger` middleware emitting one structured line per request (`request_id`, `method`, `path`, `status`, `duration_ms`, `bytes`, `ip`) + a request-scoped logger in context (`LoggerFrom`). Wired into the chi router (RequestID → RealIP → RequestLogger → Recoverer); health probes excluded. Moved logger setup out of `main`. Added `LOG_LEVEL` config. Advances D7 (scrubbing still pending). |

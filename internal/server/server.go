@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/itachi47/stampr-backend/internal/config"
+	"github.com/itachi47/stampr-backend/internal/http/response"
 	"github.com/itachi47/stampr-backend/internal/observability"
 )
 
@@ -55,15 +55,9 @@ func (s *Server) buildRouter() chi.Router {
 	return r
 }
 
-func writeJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
-}
-
 // handleLiveness returns 200 as long as the process is running.
 func (s *Server) handleLiveness(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	response.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 // handleReadiness returns 200 only when Postgres and Redis are reachable,
@@ -91,7 +85,7 @@ func (s *Server) handleReadiness(w http.ResponseWriter, r *http.Request) {
 		state = "not_ready"
 	}
 
-	writeJSON(w, status, map[string]any{"status": state, "checks": checks})
+	response.WriteJSON(w, status, map[string]any{"status": state, "checks": checks})
 }
 
 // Run starts the HTTP server and blocks until ctx is cancelled or a fatal error occurs.
