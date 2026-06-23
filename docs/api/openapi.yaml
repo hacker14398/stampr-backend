@@ -25,7 +25,9 @@ tags:
   - name: System
     description: Health and operational probes.
   - name: Auth
-    description: User authentication (signup, OTP verification).
+    description: User authentication (signup, OTP verification, login, logout).
+  - name: Account
+    description: The authenticated account's own profile and resources.
 
 paths:
   /healthz:
@@ -151,6 +153,80 @@ paths:
                 $ref: "#/components/schemas/Error"
         "409":
           description: Too many incorrect OTP attempts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      operationId: postAuthLogin
+      summary: Log in with email and password
+      description: >
+        Authenticates by email + password and sets the user_session cookie.
+        Wrong email and wrong password both return 401 with the same message
+        (no account enumeration). Login is blocked until the phone is verified.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+            example:
+              email: alice@example.com
+              password: supersecret123
+      responses:
+        "200":
+          description: Authenticated; sets user_session cookie.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "400":
+          description: Validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Invalid email or password.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Account not active, or phone not yet verified.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      operationId: postAuthLogout
+      summary: Log out
+      description: Invalidates the current session. Idempotent.
+      responses:
+        "204":
+          description: Logged out (no content).
+
+  /api/v1/me:
+    get:
+      tags: [Account]
+      operationId: getMe
+      summary: Current account
+      description: Returns the authenticated account's profile.
+      responses:
+        "200":
+          description: Account details.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
+        "401":
+          description: No valid session.
           content:
             application/json:
               schema:
@@ -306,3 +382,67 @@ components:
         session_id:
           type: string
           description: Present when purpose=signup (session created).
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          example: alice@example.com
+        password:
+          type: string
+          example: supersecret123
+
+    LoginResponse:
+      type: object
+      required: [account_id, account_type, must_change_password]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        account_type:
+          type: string
+          enum: [individual, business]
+        must_change_password:
+          type: boolean
+
+    BusinessDetails:
+      type: object
+      properties:
+        legal_name:
+          type: string
+        gstin:
+          type: string
+        pan:
+          type: string
+
+    MeResponse:
+      type: object
+      required:
+        [account_id, account_type, email, phone, email_verified, phone_verified, created_at]
+      properties:
+        account_id:
+          type: string
+          format: uuid
+        account_type:
+          type: string
+          enum: [individual, business]
+        email:
+          type: string
+          format: email
+        phone:
+          type: string
+        email_verified:
+          type: boolean
+        phone_verified:
+          type: boolean
+        business_details:
+          description: Present for business accounts; null for individuals.
+          oneOf:
+            - $ref: "#/components/schemas/BusinessDetails"
+            - type: "null"
+        created_at:
+          type: string
+          format: date-time

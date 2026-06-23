@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/itachi47/stampr-backend/internal/auth/login"
 	"github.com/itachi47/stampr-backend/internal/auth/otp"
 	"github.com/itachi47/stampr-backend/internal/auth/session"
 	"github.com/itachi47/stampr-backend/internal/auth/signup"
@@ -25,6 +26,7 @@ func AuthHandler(cfg *config.Config, log *slog.Logger, pool *pgxpool.Pool, sessi
 	otpRepo := postgres.NewOTPRepo(pool)
 	otpSvc := otp.NewService(otpRepo, sms)
 	signupSvc := signup.NewService(accounts, consents, otpSvc)
+	loginSvc := login.NewService(accounts)
 
-	return authhandler.NewHandler(signupSvc, otpSvc, sessions), nil
+	return authhandler.NewHandler(signupSvc, loginSvc, otpSvc, sessions), nil
 }

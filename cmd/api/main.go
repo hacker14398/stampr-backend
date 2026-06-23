@@ -76,7 +76,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	srv := server.New(cfg, logger, pool, rdb, sessions, auth)
+	me := wiring.MeHandler(pool)
+
+	srv := server.New(cfg, logger, pool, rdb, sessions, auth, me)
 
 	logger.Info("starting API server", "port", cfg.Port)
 	if err := srv.Run(ctx); err != nil {
