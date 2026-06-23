@@ -5,7 +5,7 @@ name: Sync OpenAPI to Postman
 # truth (one-way: YAML -> generated collection -> Postman).
 on:
   push:
-    branches: [dev, main]
+    branches: [dev]
     paths:
       - docs/api/openapi.yaml
       - .github/workflows/sync-postman.yml
