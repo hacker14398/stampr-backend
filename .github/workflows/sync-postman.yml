@@ -1,0 +1,60 @@
+name: Sync OpenAPI to Postman
+
+# Pushes the OpenAPI spec into an existing Postman collection whenever the
+# spec changes on dev or main. The repo's openapi.yaml stays the source of
+# truth (one-way: YAML -> generated collection -> Postman).
+on:
+  push:
+    branches: [dev, main]
+    paths:
+      - docs/api/openapi.yaml
+      - .github/workflows/sync-postman.yml
+  workflow_dispatch: {} # allow manual runs from the Actions tab
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install tools
+        run: npm install -g openapi-to-postmanv2@^4 @redocly/cli@^1
+
+      - name: Validate OpenAPI spec
+        # Gate the sync: a broken spec must never reach Postman.
+        run: redocly lint docs/api/openapi.yaml
+
+      - name: Convert OpenAPI -> Postman collection
+        run: |
+          openapi2postmanv2 \
+            -s docs/api/openapi.yaml \
+            -o collection.raw.json \
+            -p \
+            -O folderStrategy=Tags,requestParametersResolution=Example,exampleParametersResolution=Example
+
+      - name: Wrap for Postman API
+        run: |
+          # The PUT endpoint replaces the contents of the collection named in
+          # the URL (by UID) and keeps that UID. The body just needs to be
+          # {"collection": <v2.1 collection>}. The converter may emit either a
+          # bare collection or one already under a "collection" key.
+          jq '{collection: (.collection // .)}' collection.raw.json > collection.json
+          test -s collection.json
+
+      - name: Push to Postman
+        env:
+          POSTMAN_API_KEY: ${{ secrets.POSTMAN_API_KEY }}
+          COLLECTION_UID: ${{ secrets.POSTMAN_COLLECTION_UID }}
+        run: |
+          http_code=$(curl -sS -o resp.json -w "%{http_code}" \
+            -X PUT "https://api.getpostman.com/collections/${COLLECTION_UID}" \
+            -H "X-Api-Key: ${POSTMAN_API_KEY}" \
+            -H "Content-Type: application/json" \
+            --data @collection.json)
+          echo "HTTP $http_code"
+          cat resp.json
+          test "$http_code" = "200"

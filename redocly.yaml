@@ -1,0 +1,11 @@
+# Lint config for docs/api/openapi.yaml.
+#
+# Goal: gate the Postman sync on genuine spec *validity* (structure, refs,
+# types), NOT on Redocly's opinionated style ruleset. The core `struct` rule
+# (OpenAPI structural validation) always runs; we leave the stylistic rules
+# off so a valid spec never blocks the sync.
+rules:
+  struct: error          # OpenAPI structural validation (always on; explicit here)
+  no-unresolved-refs: error
+  no-invalid-media-type-examples: error
+  spec-strict-refs: error

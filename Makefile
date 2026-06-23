@@ -9,7 +9,7 @@ MIGRATIONS_DIR := internal/db/migrations
 # locally they fall back to DATABASE_URL (the docker-compose superuser).
 MIGRATE_DB := $(if $(MIGRATE_DATABASE_URL),$(MIGRATE_DATABASE_URL),$(DATABASE_URL))
 
-.PHONY: run/api build test test/unit test/integration test/all lint deps \
+.PHONY: run/api build test test/unit test/integration test/all lint deps spec-lint \
 	migrate-up migrate-down migrate-version migrate-create migrate-force
 
 run/api:
@@ -36,6 +36,11 @@ test/all: test/unit test/integration
 
 lint:
 	golangci-lint run ./...
+
+# Lint the OpenAPI spec before it syncs to Postman (same check CI runs).
+# Requires Node; uses npx so no global install is needed.
+spec-lint:
+	npx --yes @redocly/cli@^1 lint docs/api/openapi.yaml
 
 deps:
 	go mod tidy

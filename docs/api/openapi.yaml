@@ -207,6 +207,14 @@ components:
     SignupRequest:
       type: object
       required: [account_type, email, phone, password, consents]
+      example:
+        account_type: individual
+        email: alice@example.com
+        phone: "+919876543210"
+        password: supersecret123
+        consents:
+          - { type: processing, version: "v1.0", granted: true }
+          - { type: embassy_sharing, version: "v1.0", granted: true }
       properties:
         account_type:
           type: string
@@ -249,7 +257,7 @@ components:
           example: processing
         version:
           type: string
-          example: v1
+          example: "v1.0"
         granted:
           type: boolean
           example: true
