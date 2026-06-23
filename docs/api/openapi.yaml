@@ -87,6 +87,14 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/SignupRequest"
+            example:
+              account_type: individual
+              email: alice@example.com
+              phone: "+919876543210"
+              password: supersecret123
+              consents:
+                - { type: processing, version: "v1.0", granted: true }
+                - { type: embassy_sharing, version: "v1.0", granted: true }
       responses:
         "201":
           description: Account created; OTP sent.
@@ -118,6 +126,10 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/VerifyOTPRequest"
+            example:
+              phone: "+919876543210"
+              code: "123456"
+              purpose: signup
       responses:
         "200":
           description: OTP verified; sets user_session cookie when purpose=signup.
@@ -207,14 +219,6 @@ components:
     SignupRequest:
       type: object
       required: [account_type, email, phone, password, consents]
-      example:
-        account_type: individual
-        email: alice@example.com
-        phone: "+919876543210"
-        password: supersecret123
-        consents:
-          - { type: processing, version: "v1.0", granted: true }
-          - { type: embassy_sharing, version: "v1.0", granted: true }
       properties:
         account_type:
           type: string

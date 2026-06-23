@@ -22,19 +22,26 @@ jobs:
           node-version: "20"
 
       - name: Install tools
-        run: npm install -g openapi-to-postmanv2@^4 @redocly/cli@^1
+        # Installed locally (not -g) so the post-process script can require
+        # js-yaml; the CLIs are invoked via npx below.
+        run: npm install --no-save openapi-to-postmanv2@^4 @redocly/cli@^1 js-yaml@^4
 
       - name: Validate OpenAPI spec
         # Gate the sync: a broken spec must never reach Postman.
-        run: redocly lint docs/api/openapi.yaml
+        run: npx redocly lint docs/api/openapi.yaml
 
       - name: Convert OpenAPI -> Postman collection
         run: |
-          openapi2postmanv2 \
+          npx openapi2postmanv2 \
             -s docs/api/openapi.yaml \
             -o collection.raw.json \
             -p \
-            -O folderStrategy=Tags,requestParametersResolution=Example,exampleParametersResolution=Example
+            -O folderStrategy=Tags,parametersResolution=Example
+
+      - name: Apply request body examples from spec
+        # openapi-to-postmanv2 ignores example values and emits <type> tokens
+        # for request bodies; this injects the real examples from the spec.
+        run: node scripts/postman/apply-examples.js docs/api/openapi.yaml collection.raw.json
 
       - name: Wrap for Postman API
         run: |
