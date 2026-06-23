@@ -15,6 +15,7 @@ import (
 	"github.com/itachi47/stampr-backend/internal/auth/session"
 	"github.com/itachi47/stampr-backend/internal/config"
 	authhandler "github.com/itachi47/stampr-backend/internal/http/handlers/auth"
+	mehandler "github.com/itachi47/stampr-backend/internal/http/handlers/me"
 	"github.com/itachi47/stampr-backend/internal/http/response"
 	"github.com/itachi47/stampr-backend/internal/observability"
 )
@@ -27,14 +28,15 @@ type Server struct {
 	rdb      *redis.Client
 	sessions *session.Store
 	auth     *authhandler.Handler
+	me       *mehandler.Handler
 	router   chi.Router
 }
 
 // New wires the chi router with base middleware and health routes.
 //
 // Feature route groups are mounted in buildRouter as they are built.
-func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store, auth *authhandler.Handler) *Server {
-	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb, sessions: sessions, auth: auth}
+func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store, auth *authhandler.Handler, me *mehandler.Handler) *Server {
+	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb, sessions: sessions, auth: auth, me: me}
 	s.router = s.buildRouter()
 	return s
 }
@@ -61,7 +63,12 @@ func (s *Server) buildRouter() chi.Router {
 		if s.auth != nil {
 			r.Mount("/auth", s.auth.Routes())
 		}
-		// r.With(session.RequireAuth(s.sessions)).Mount("/me", meRoutes(...))
+		if s.me != nil {
+			r.Group(func(r chi.Router) {
+				r.Use(session.RequireAuth(s.sessions))
+				r.Mount("/me", s.me.Routes())
+			})
+		}
 	})
 
 	return r

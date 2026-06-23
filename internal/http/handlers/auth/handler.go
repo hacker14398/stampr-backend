@@ -5,6 +5,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/itachi47/stampr-backend/internal/auth/login"
 	"github.com/itachi47/stampr-backend/internal/auth/otp"
 	"github.com/itachi47/stampr-backend/internal/auth/session"
 	"github.com/itachi47/stampr-backend/internal/auth/signup"
@@ -16,13 +17,14 @@ import (
 // Handler serves /api/v1/auth/* routes.
 type Handler struct {
 	signup   *signup.Service
+	login    *login.Service
 	otp      *otp.Service
 	sessions *session.Store
 }
 
 // NewHandler returns auth HTTP handlers.
-func NewHandler(signupSvc *signup.Service, otpSvc *otp.Service, sessions *session.Store) *Handler {
-	return &Handler{signup: signupSvc, otp: otpSvc, sessions: sessions}
+func NewHandler(signupSvc *signup.Service, loginSvc *login.Service, otpSvc *otp.Service, sessions *session.Store) *Handler {
+	return &Handler{signup: signupSvc, login: loginSvc, otp: otpSvc, sessions: sessions}
 }
 
 // Routes mounts auth endpoints on a chi router.
@@ -30,6 +32,8 @@ func (h *Handler) Routes() chi.Router {
 	r := chi.NewRouter()
 	r.Post("/signup", h.Signup)
 	r.Post("/verify-otp", h.VerifyOTP)
+	r.Post("/login", h.Login)
+	r.Post("/logout", h.Logout)
 	return r
 }
 
@@ -149,4 +153,54 @@ func (h *Handler) verifyPasswordChangeOTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 	response.WriteJSON(w, http.StatusOK, verifyOTPResponse{Verified: true})
+}
+
+type loginRequest struct {
+	Email    string `json:"email" validate:"required,email"`
+	Password string `json:"password" validate:"required"`
+}
+
+type loginResponse struct {
+	AccountID          string `json:"account_id"`
+	AccountType        string `json:"account_type"`
+	MustChangePassword bool   `json:"must_change_password"`
+}
+
+// Login handles POST /api/v1/auth/login.
+func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
+	var req loginRequest
+	if err := handlers.DecodeAndValidate(r, &req); err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
+
+	account, err := h.login.Login(r.Context(), req.Email, req.Password)
+	if err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
+
+	if _, err := h.sessions.Create(r.Context(), w, account.ID, session.ClientIP(r), r.UserAgent()); err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
+
+	response.WriteJSON(w, http.StatusOK, loginResponse{
+		AccountID:   account.ID.String(),
+		AccountType: string(account.AccountType),
+		// No force-change mechanism in v1; always false until one exists.
+		MustChangePassword: false,
+	})
+}
+
+// Logout handles POST /api/v1/auth/logout. It is idempotent: a request without
+// a valid session still returns 204.
+func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
+	if sess, ok := session.FromContext(r.Context()); ok {
+		if err := h.sessions.Delete(r.Context(), sess.ID, w); err != nil {
+			handlers.WriteError(w, r, err)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
