@@ -211,21 +211,29 @@ components:
         account_type:
           type: string
           enum: [individual, business]
+          example: individual
         email:
           type: string
           format: email
+          example: alice@example.com
         phone:
           type: string
           description: E.164 format (e.g. +919876543210)
+          example: "+919876543210"
         password:
           type: string
           minLength: 8
+          example: supersecret123
         business_legal_name:
           type: string
+          description: Required when account_type is business.
+          example: Acme Travels Pvt Ltd
         business_gstin:
           type: string
+          example: 29ABCDE1234F1Z5
         business_pan:
           type: string
+          example: ABCDE1234F
         consents:
           type: array
           items:
@@ -238,10 +246,13 @@ components:
         type:
           type: string
           enum: [processing, embassy_sharing, marketing_email, marketing_sms]
+          example: processing
         version:
           type: string
+          example: v1
         granted:
           type: boolean
+          example: true
 
     SignupResponse:
       type: object
@@ -263,12 +274,16 @@ components:
       properties:
         phone:
           type: string
+          description: E.164 format (e.g. +919876543210)
+          example: "+919876543210"
         code:
           type: string
           pattern: "^[0-9]{6}$"
+          example: "123456"
         purpose:
           type: string
           enum: [signup, password_change]
+          example: signup
 
     VerifyOTPResponse:
       type: object
