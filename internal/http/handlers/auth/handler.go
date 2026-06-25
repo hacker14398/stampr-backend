@@ -174,7 +174,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	account, err := h.login.Login(r.Context(), req.Email, req.Password)
+	account, err := h.login.Login(r.Context(), req.Email, req.Password, session.ClientIP(r))
 	if err != nil {
 		handlers.WriteError(w, r, err)
 		return

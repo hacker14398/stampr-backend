@@ -3,7 +3,9 @@ package response
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
+	"strconv"
 
 	"github.com/itachi47/stampr-backend/internal/http/apierr"
 )
@@ -35,6 +37,12 @@ func WriteError(w http.ResponseWriter, requestID string, err *apierr.Error) {
 		err = apierr.Internal(nil)
 	}
 	apierr.AssertCodeStatus(err.Code, err.Status)
+
+	// Retry-After must be set before the status line is written.
+	if err.RetryAfter > 0 {
+		secs := int(math.Ceil(err.RetryAfter.Seconds()))
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+	}
 
 	payload := ErrorBody{
 		Error: ErrorPayload{
