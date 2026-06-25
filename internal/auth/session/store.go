@@ -121,6 +121,31 @@ func (s *Store) DeleteAllForAccount(ctx context.Context, accountID uuid.UUID) er
 	return err
 }
 
+// DeleteOthersForAccount removes every session for an account except keepID.
+// Used after a password change to revoke other devices while keeping the
+// caller's current session alive.
+func (s *Store) DeleteOthersForAccount(ctx context.Context, accountID uuid.UUID, keepID string) error {
+	ids, err := s.rdb.SMembers(ctx, accountKey(accountID)).Result()
+	if err != nil {
+		return err
+	}
+	pipe := s.rdb.Pipeline()
+	removed := make([]any, 0, len(ids))
+	for _, id := range ids {
+		if id == keepID {
+			continue
+		}
+		pipe.Del(ctx, keyPrefix+id)
+		removed = append(removed, id)
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	pipe.SRem(ctx, accountKey(accountID), removed...)
+	_, err = pipe.Exec(ctx)
+	return err
+}
+
 func (s *Store) save(ctx context.Context, sess *Session) error {
 	raw, err := json.Marshal(sess)
 	if err != nil {

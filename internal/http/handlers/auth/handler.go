@@ -2,14 +2,18 @@ package auth
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/itachi47/stampr-backend/internal/auth/login"
 	"github.com/itachi47/stampr-backend/internal/auth/otp"
+	"github.com/itachi47/stampr-backend/internal/auth/passwordchange"
+	"github.com/itachi47/stampr-backend/internal/auth/passwordreset"
 	"github.com/itachi47/stampr-backend/internal/auth/session"
 	"github.com/itachi47/stampr-backend/internal/auth/signup"
 	"github.com/itachi47/stampr-backend/internal/domain"
+	"github.com/itachi47/stampr-backend/internal/http/apierr"
 	"github.com/itachi47/stampr-backend/internal/http/handlers"
 	"github.com/itachi47/stampr-backend/internal/http/response"
 )
@@ -19,12 +23,21 @@ type Handler struct {
 	signup   *signup.Service
 	login    *login.Service
 	otp      *otp.Service
+	pwReset  *passwordreset.Service
+	pwChange *passwordchange.Service
 	sessions *session.Store
 }
 
 // NewHandler returns auth HTTP handlers.
-func NewHandler(signupSvc *signup.Service, loginSvc *login.Service, otpSvc *otp.Service, sessions *session.Store) *Handler {
-	return &Handler{signup: signupSvc, login: loginSvc, otp: otpSvc, sessions: sessions}
+func NewHandler(signupSvc *signup.Service, loginSvc *login.Service, otpSvc *otp.Service, pwResetSvc *passwordreset.Service, pwChangeSvc *passwordchange.Service, sessions *session.Store) *Handler {
+	return &Handler{
+		signup:   signupSvc,
+		login:    loginSvc,
+		otp:      otpSvc,
+		pwReset:  pwResetSvc,
+		pwChange: pwChangeSvc,
+		sessions: sessions,
+	}
 }
 
 // Routes mounts auth endpoints on a chi router.
@@ -34,6 +47,14 @@ func (h *Handler) Routes() chi.Router {
 	r.Post("/verify-otp", h.VerifyOTP)
 	r.Post("/login", h.Login)
 	r.Post("/logout", h.Logout)
+	r.Post("/password/reset/request", h.PasswordResetRequest)
+	r.Post("/password/reset/confirm", h.PasswordResetConfirm)
+
+	// Changing a password requires an authenticated session.
+	r.Group(func(r chi.Router) {
+		r.Use(session.RequireAuth(h.sessions))
+		r.Post("/password/change", h.PasswordChange)
+	})
 	return r
 }
 
@@ -203,4 +224,93 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type passwordResetRequestRequest struct {
+	Email string `json:"email" validate:"required,email"`
+}
+
+// PasswordResetRequest handles POST /api/v1/auth/password/reset/request. It
+// always returns 200 {sent:true} to avoid revealing whether the email exists.
+func (h *Handler) PasswordResetRequest(w http.ResponseWriter, r *http.Request) {
+	var req passwordResetRequestRequest
+	if err := handlers.DecodeAndValidate(r, &req); err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
+
+	if err := h.pwReset.Request(r.Context(), req.Email); err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
+
+	response.WriteJSON(w, http.StatusOK, map[string]bool{"sent": true})
+}
+
+type passwordResetConfirmRequest struct {
+	Token       string `json:"token" validate:"required"`
+	NewPassword string `json:"new_password" validate:"required,min=8"`
+}
+
+// PasswordResetConfirm handles POST /api/v1/auth/password/reset/confirm.
+func (h *Handler) PasswordResetConfirm(w http.ResponseWriter, r *http.Request) {
+	var req passwordResetConfirmRequest
+	if err := handlers.DecodeAndValidate(r, &req); err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
+
+	if err := h.pwReset.Confirm(r.Context(), req.Token, req.NewPassword); err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
+
+	response.WriteJSON(w, http.StatusOK, map[string]bool{"reset": true})
+}
+
+type passwordChangeRequest struct {
+	Action          string `json:"action" validate:"required,oneof=initiate confirm"`
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+	OTPCode         string `json:"otp_code"`
+}
+
+// PasswordChange handles POST /api/v1/auth/password/change. It is two-step,
+// discriminated by the action field: "initiate" sends an OTP to the verified
+// phone; "confirm" sets the new password.
+func (h *Handler) PasswordChange(w http.ResponseWriter, r *http.Request) {
+	var req passwordChangeRequest
+	if err := handlers.DecodeAndValidate(r, &req); err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
+
+	sess, ok := session.FromContext(r.Context())
+	if !ok {
+		handlers.WriteError(w, r, apierr.Unauthenticated(""))
+		return
+	}
+
+	switch req.Action {
+	case "initiate":
+		sentAt, err := h.pwChange.Initiate(r.Context(), sess.AccountID)
+		if err != nil {
+			handlers.WriteError(w, r, err)
+			return
+		}
+		response.WriteJSON(w, http.StatusOK, map[string]string{
+			"otp_sent_at": sentAt.Format(time.RFC3339),
+		})
+	case "confirm":
+		if req.CurrentPassword == "" || req.NewPassword == "" || req.OTPCode == "" {
+			handlers.WriteError(w, r, apierr.ValidationFailed(
+				"current_password, new_password and otp_code are required to confirm", nil))
+			return
+		}
+		if err := h.pwChange.Confirm(r.Context(), sess.AccountID, req.CurrentPassword, req.NewPassword, req.OTPCode, sess.ID); err != nil {
+			handlers.WriteError(w, r, err)
+			return
+		}
+		response.WriteJSON(w, http.StatusOK, map[string]bool{"changed": true})
+	}
 }

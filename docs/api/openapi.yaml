@@ -226,6 +226,118 @@ paths:
         "204":
           description: Logged out (no content).
 
+  /api/v1/auth/password/reset/request:
+    post:
+      tags: [Auth]
+      operationId: postAuthPasswordResetRequest
+      summary: Request a password reset
+      description: >
+        Starts the forgot-password flow. Always returns 200 regardless of
+        whether the email is registered (no account enumeration). If the
+        account exists, a single-use reset token (valid 30 minutes) is emailed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordResetRequest"
+            example:
+              email: alice@example.com
+      responses:
+        "200":
+          description: Request accepted (whether or not the email exists).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasswordResetRequestResponse"
+        "400":
+          description: Validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/auth/password/reset/confirm:
+    post:
+      tags: [Auth]
+      operationId: postAuthPasswordResetConfirm
+      summary: Confirm a password reset
+      description: >
+        Completes the forgot-password flow with the emailed token and a new
+        password. Consumes the token and revokes all of the account's sessions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordResetConfirmRequest"
+            example:
+              token: "0PqR3sT...base64url...xYz"
+              new_password: newsecret123
+      responses:
+        "200":
+          description: Password reset.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasswordResetConfirmResponse"
+        "400":
+          description: Validation failed, or the token is invalid or expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/auth/password/change:
+    post:
+      tags: [Auth]
+      operationId: postAuthPasswordChange
+      summary: Change password (authenticated)
+      description: >
+        Authenticated, two-step change discriminated by `action`. Step 1
+        (`initiate`) sends an OTP to the account's verified phone. Step 2
+        (`confirm`) supplies the current password, new password, and OTP; on
+        success the password is changed and all *other* sessions are revoked
+        (the calling session stays active).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordChangeRequest"
+            example:
+              action: confirm
+              current_password: supersecret123
+              new_password: newsecret123
+              otp_code: "123456"
+      responses:
+        "200":
+          description: >
+            For `initiate`, the OTP send time; for `confirm`, confirmation that
+            the password changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasswordChangeResponse"
+        "400":
+          description: Validation failed, wrong current password, or invalid OTP.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Phone not verified.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /api/v1/me:
     get:
       tags: [Account]
@@ -420,6 +532,72 @@ components:
           type: string
           enum: [individual, business]
         must_change_password:
+          type: boolean
+
+    PasswordResetRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+          example: alice@example.com
+
+    PasswordResetRequestResponse:
+      type: object
+      required: [sent]
+      properties:
+        sent:
+          type: boolean
+          example: true
+
+    PasswordResetConfirmRequest:
+      type: object
+      required: [token, new_password]
+      properties:
+        token:
+          type: string
+          description: The single-use token delivered by email.
+        new_password:
+          type: string
+          minLength: 8
+
+    PasswordResetConfirmResponse:
+      type: object
+      required: [reset]
+      properties:
+        reset:
+          type: boolean
+          example: true
+
+    PasswordChangeRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [initiate, confirm]
+        current_password:
+          type: string
+          description: Required when action=confirm.
+        new_password:
+          type: string
+          minLength: 8
+          description: Required when action=confirm.
+        otp_code:
+          type: string
+          pattern: "^[0-9]{6}$"
+          description: Required when action=confirm.
+
+    PasswordChangeResponse:
+      type: object
+      description: >
+        initiate returns otp_sent_at; confirm returns changed=true.
+      properties:
+        otp_sent_at:
+          type: string
+          format: date-time
+        changed:
           type: boolean
 
     BusinessDetails:
