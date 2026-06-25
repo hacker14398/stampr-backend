@@ -167,6 +167,9 @@ paths:
         Authenticates by email + password and sets the user_session cookie.
         Wrong email and wrong password both return 401 with the same message
         (no account enumeration). Login is blocked until the phone is verified.
+        Rate-limited to 5 failed attempts per 15 minutes per email+IP; once
+        tripped the caller is locked out for the rest of the window and gets a
+        429 with a Retry-After header.
       requestBody:
         required: true
         content:
@@ -197,6 +200,17 @@ paths:
                 $ref: "#/components/schemas/Error"
         "403":
           description: Account not active, or phone not yet verified.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: Too many failed login attempts; caller is locked out.
+          headers:
+            Retry-After:
+              description: Seconds until the lockout expires.
+              schema:
+                type: integer
           content:
             application/json:
               schema:

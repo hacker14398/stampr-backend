@@ -9,14 +9,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/itachi47/stampr-backend/internal/auth/login"
 	"github.com/itachi47/stampr-backend/internal/auth/password"
 	"github.com/itachi47/stampr-backend/internal/domain"
 	"github.com/itachi47/stampr-backend/internal/http/apierr"
+	"github.com/itachi47/stampr-backend/internal/ratelimit"
 	"github.com/itachi47/stampr-backend/internal/repo/postgres"
 )
+
+// testLimiter returns a real failure limiter backed by an in-process miniredis,
+// so credential tests exercise the same code path as production without Docker.
+func testLimiter(t *testing.T) *ratelimit.FailureLimiter {
+	t.Helper()
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	return ratelimit.NewFailureLimiter(rdb, "ratelimit:login:fail:", login.MaxFailures, login.Window)
+}
 
 func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
@@ -65,11 +77,11 @@ func TestLoginSuccess(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	accounts := postgres.NewAccountRepo(pool)
-	svc := login.NewService(accounts)
+	svc := login.NewService(accounts, testLimiter(t))
 
 	acc := makeAccount(t, ctx, accounts, true)
 
-	got, err := svc.Login(ctx, acc.Email, testPassword)
+	got, err := svc.Login(ctx, acc.Email, testPassword, "1.2.3.4")
 	if err != nil {
 		t.Fatalf("login: %v", err)
 	}
@@ -82,11 +94,11 @@ func TestLoginWrongPassword(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	accounts := postgres.NewAccountRepo(pool)
-	svc := login.NewService(accounts)
+	svc := login.NewService(accounts, testLimiter(t))
 
 	acc := makeAccount(t, ctx, accounts, true)
 
-	_, err := svc.Login(ctx, acc.Email, "wrongpassword1")
+	_, err := svc.Login(ctx, acc.Email, "wrongpassword1", "1.2.3.4")
 	if !apierr.Is(err, apierr.CodeUnauthenticated) {
 		t.Fatalf("want unauthenticated, got %v", err)
 	}
@@ -96,9 +108,9 @@ func TestLoginUnknownEmail(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	accounts := postgres.NewAccountRepo(pool)
-	svc := login.NewService(accounts)
+	svc := login.NewService(accounts, testLimiter(t))
 
-	_, err := svc.Login(ctx, fmt.Sprintf("nobody-%d@example.com", time.Now().UnixNano()), testPassword)
+	_, err := svc.Login(ctx, fmt.Sprintf("nobody-%d@example.com", time.Now().UnixNano()), testPassword, "1.2.3.4")
 	if !apierr.Is(err, apierr.CodeUnauthenticated) {
 		t.Fatalf("want unauthenticated, got %v", err)
 	}
@@ -108,11 +120,11 @@ func TestLoginUnverifiedPhone(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	accounts := postgres.NewAccountRepo(pool)
-	svc := login.NewService(accounts)
+	svc := login.NewService(accounts, testLimiter(t))
 
 	acc := makeAccount(t, ctx, accounts, false)
 
-	_, err := svc.Login(ctx, acc.Email, testPassword)
+	_, err := svc.Login(ctx, acc.Email, testPassword, "1.2.3.4")
 	if !apierr.Is(err, apierr.CodeForbidden) {
 		t.Fatalf("want forbidden, got %v", err)
 	}

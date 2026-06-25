@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/itachi47/stampr-backend/internal/repo"
 )
@@ -39,6 +40,9 @@ type Error struct {
 	Details []FieldDetail
 	Status  int
 	Cause   error
+	// RetryAfter, when > 0, is written as the Retry-After response header.
+	// Set on rate_limited responses (spec §6.1).
+	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string {
@@ -94,6 +98,20 @@ func Conflict(message string) *Error {
 		message = "resource conflict"
 	}
 	return &Error{Code: CodeConflict, Message: message, Status: http.StatusConflict}
+}
+
+// RateLimited returns a 429. retryAfter, when positive, is surfaced as the
+// Retry-After response header.
+func RateLimited(message string, retryAfter time.Duration) *Error {
+	if message == "" {
+		message = "too many requests"
+	}
+	return &Error{
+		Code:       CodeRateLimited,
+		Message:    message,
+		Status:     http.StatusTooManyRequests,
+		RetryAfter: retryAfter,
+	}
 }
 
 // Internal wraps an unexpected failure as a 500. The cause is for logging only.

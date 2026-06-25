@@ -70,7 +70,7 @@ func main() {
 
 	sessions := wiring.UserSessionStore(cfg, rdb)
 
-	auth, err := wiring.AuthHandler(cfg, logger, pool, sessions)
+	auth, err := wiring.AuthHandler(cfg, logger, pool, rdb, sessions)
 	if err != nil {
 		logger.Error("auth wiring failed", "err", err)
 		os.Exit(1)
