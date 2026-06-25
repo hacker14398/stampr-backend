@@ -47,6 +47,10 @@ type Config struct {
 	MSG91SenderID      string
 	MSG91FlowOverrides map[template.Key]string
 
+	// Email adapter (ADR-005). Provider selected by EMAIL_PROVIDER; see internal/wiring.
+	EmailProvider string // fake (real providers added as they land)
+	EmailFrom     string // sender address for transactional mail
+
 	// User sessions (Redis, spec §09.2).
 	SessionSecret       string
 	SessionCookieName   string
@@ -150,6 +154,9 @@ func Load() (*Config, error) {
 		MSG91AuthKey:       os.Getenv("MSG91_AUTH_KEY"),
 		MSG91SenderID:      opt("MSG91_SENDER_ID", ""),
 		MSG91FlowOverrides: loadMSG91FlowOverrides(),
+
+		EmailProvider: opt("EMAIL_PROVIDER", "fake"),
+		EmailFrom:     opt("EMAIL_FROM", "no-reply@example.com"),
 
 		SessionCookieName:   opt("SESSION_COOKIE_NAME", session.CookieName),
 		SessionCookieDomain: os.Getenv("SESSION_COOKIE_DOMAIN"),
