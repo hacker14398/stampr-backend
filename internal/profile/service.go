@@ -1,0 +1,228 @@
+// Package profile implements the authenticated account-self-service edits
+// behind PATCH /api/v1/me (spec §5.3): changing the account email (verify
+// before switch) and updating the business address. Security-sensitive fields
+// (phone, password) are handled by dedicated flows, not here.
+package profile
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/itachi47/stampr-backend/internal/domain"
+	"github.com/itachi47/stampr-backend/internal/email"
+	"github.com/itachi47/stampr-backend/internal/http/apierr"
+	"github.com/itachi47/stampr-backend/internal/repo"
+)
+
+// TokenTTL is how long an email-change verification token stays valid.
+const TokenTTL = 30 * time.Minute
+
+// Service runs the PATCH /me edits.
+type Service struct {
+	accounts repo.AccountRepo
+	tokens   repo.EmailVerificationTokenRepo
+	mailer   email.Provider
+	from     email.Address
+}
+
+// NewService returns a profile service.
+func NewService(accounts repo.AccountRepo, tokens repo.EmailVerificationTokenRepo, mailer email.Provider, from email.Address) *Service {
+	return &Service{accounts: accounts, tokens: tokens, mailer: mailer, from: from}
+}
+
+// UpdateInput carries the optional PATCH fields. Email, when non-nil, requests
+// an email change (verify-before-switch). SetBusinessAddress distinguishes an
+// omitted business_address from one explicitly set (possibly to empty).
+type UpdateInput struct {
+	Email              *string
+	BusinessAddress    map[string]any
+	SetBusinessAddress bool
+}
+
+// UpdateResult reports the post-update account plus whether an email change is
+// awaiting verification on a new address.
+type UpdateResult struct {
+	Account            *domain.Account
+	EmailChangePending bool
+	PendingEmail       string
+}
+
+// Update applies the requested edits. Email changes do not take effect until the
+// user confirms via ConfirmEmailChange; everything else is persisted inline.
+// All inputs are validated before any side effect so a rejected field never
+// leaves a partial change or sends a stray verification email.
+func (s *Service) Update(ctx context.Context, accountID uuid.UUID, in UpdateInput) (*UpdateResult, error) {
+	account, err := s.accounts.GetByID(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Resolve the email change (if any) up front, without mutating anything.
+	var newEmail string
+	emailChanges := false
+	if in.Email != nil {
+		newEmail = strings.ToLower(strings.TrimSpace(*in.Email))
+		if newEmail == "" {
+			return nil, apierr.ValidationFailed("email must not be empty", []apierr.FieldDetail{{Field: "email", Issue: "required"}})
+		}
+		// A no-op change (same address) is silently ignored rather than mailing a token.
+		if !strings.EqualFold(newEmail, account.Email) {
+			emailChanges = true
+			if err := s.assertEmailAvailable(ctx, newEmail, account.ID); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	// Validate the business-address edit before applying it.
+	if in.SetBusinessAddress && account.AccountType != domain.AccountTypeBusiness {
+		return nil, apierr.ValidationFailed(
+			"business_address can only be set on business accounts",
+			[]apierr.FieldDetail{{Field: "business_address", Issue: "not allowed for individual accounts"}})
+	}
+
+	// Apply the business-address edit (persisted immediately).
+	if in.SetBusinessAddress {
+		account.BusinessAddress = in.BusinessAddress
+		if err := s.accounts.Update(ctx, account); err != nil {
+			return nil, mapUpdateErr(err)
+		}
+	}
+
+	res := &UpdateResult{Account: account}
+
+	// Start the email change last: mail a token to the NEW address; the account
+	// email stays put until ConfirmEmailChange runs.
+	if emailChanges {
+		if err := s.startEmailChange(ctx, account.ID, newEmail); err != nil {
+			return nil, err
+		}
+		res.EmailChangePending = true
+		res.PendingEmail = newEmail
+	}
+
+	return res, nil
+}
+
+// ConfirmEmailChange validates the token, switches the account email, marks it
+// verified, and consumes the token. The token must belong to accountID (the
+// authenticated caller), otherwise it is treated as invalid.
+func (s *Service) ConfirmEmailChange(ctx context.Context, accountID uuid.UUID, token string) (*domain.Account, error) {
+	row, err := s.tokens.GetActiveByHash(ctx, hashToken(token))
+	if err != nil {
+		if errors.Is(err, repo.ErrNotFound) {
+			return nil, apierr.ValidationFailed("invalid or expired token", nil)
+		}
+		return nil, err
+	}
+	if row.AccountID != accountID {
+		// Don't reveal that a token exists for another account.
+		return nil, apierr.ValidationFailed("invalid or expired token", nil)
+	}
+
+	account, err := s.accounts.GetByID(ctx, row.AccountID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Re-check availability: the address may have been taken between request and
+	// confirm.
+	if err := s.assertEmailAvailable(ctx, row.NewEmail, account.ID); err != nil {
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	account.Email = row.NewEmail
+	account.EmailVerifiedAt = &now
+	if err := s.accounts.Update(ctx, account); err != nil {
+		return nil, mapUpdateErr(err)
+	}
+
+	if err := s.tokens.Consume(ctx, row.ID, now); err != nil {
+		return nil, err
+	}
+	return account, nil
+}
+
+// assertEmailAvailable returns conflict when email is registered to a different
+// account. The own account holding it is not a conflict.
+func (s *Service) assertEmailAvailable(ctx context.Context, emailAddr string, accountID uuid.UUID) error {
+	existing, err := s.accounts.GetByEmail(ctx, emailAddr)
+	if err != nil {
+		if errors.Is(err, repo.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	if existing.ID != accountID {
+		return apierr.Conflict("email already in use")
+	}
+	return nil
+}
+
+// startEmailChange invalidates any prior pending change, stores a fresh token,
+// and mails the raw token to the new address.
+func (s *Service) startEmailChange(ctx context.Context, accountID uuid.UUID, newEmail string) error {
+	token, hash, err := generateToken()
+	if err != nil {
+		return err
+	}
+
+	now := time.Now().UTC()
+	if err := s.tokens.InvalidateForAccount(ctx, accountID, now); err != nil {
+		return err
+	}
+	row := &domain.EmailVerificationToken{
+		AccountID: accountID,
+		NewEmail:  newEmail,
+		TokenHash: hash,
+		ExpiresAt: now.Add(TokenTTL),
+	}
+	if err := s.tokens.Create(ctx, row); err != nil {
+		return err
+	}
+
+	msg := email.Message{
+		Subject: "Verify your new email address",
+		Text: fmt.Sprintf(
+			"Use this token to verify your new email address: %s\n\nIt expires in %d minutes. "+
+				"If you did not request this change, you can ignore this email.",
+			token, int(TokenTTL.Minutes()),
+		),
+	}
+	return s.mailer.Send(ctx, s.from, email.Address(newEmail), msg)
+}
+
+// mapUpdateErr turns a duplicate-email conflict from the account update into a
+// clear message; other errors pass through.
+func mapUpdateErr(err error) error {
+	if errors.Is(err, repo.ErrConflict) {
+		return apierr.Conflict("email already in use")
+	}
+	return err
+}
+
+// generateToken returns a random URL-safe token and its storage hash.
+func generateToken() (token, hash string, err error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", "", err
+	}
+	token = base64.RawURLEncoding.EncodeToString(b[:])
+	return token, hashToken(token), nil
+}
+
+// hashToken returns the hex SHA-256 of a raw token (what we store/look up by).
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}

@@ -76,7 +76,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	me := wiring.MeHandler(pool)
+	me, err := wiring.MeHandler(cfg, logger, pool)
+	if err != nil {
+		logger.Error("me wiring failed", "err", err)
+		os.Exit(1)
+	}
 
 	srv := server.New(cfg, logger, pool, rdb, sessions, auth, me)
 

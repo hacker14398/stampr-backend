@@ -3,6 +3,7 @@
 package me
 
 import (
+	"encoding/json"
 	"net/http"
 	"time"
 
@@ -13,23 +14,27 @@ import (
 	"github.com/itachi47/stampr-backend/internal/http/apierr"
 	"github.com/itachi47/stampr-backend/internal/http/handlers"
 	"github.com/itachi47/stampr-backend/internal/http/response"
+	"github.com/itachi47/stampr-backend/internal/profile"
 	"github.com/itachi47/stampr-backend/internal/repo"
 )
 
 // Handler serves /api/v1/me routes.
 type Handler struct {
 	accounts repo.AccountRepo
+	profile  *profile.Service
 }
 
 // NewHandler returns the me handler.
-func NewHandler(accounts repo.AccountRepo) *Handler {
-	return &Handler{accounts: accounts}
+func NewHandler(accounts repo.AccountRepo, profileSvc *profile.Service) *Handler {
+	return &Handler{accounts: accounts, profile: profileSvc}
 }
 
 // Routes mounts the /me endpoints on a chi router.
 func (h *Handler) Routes() chi.Router {
 	r := chi.NewRouter()
 	r.Get("/", h.Get)
+	r.Patch("/", h.Patch)
+	r.Post("/email/verify", h.VerifyEmail)
 	return r
 }
 
@@ -92,4 +97,92 @@ func toMeResponse(a *domain.Account) meResponse {
 		resp.BusinessDetails = bd
 	}
 	return resp
+}
+
+type patchRequest struct {
+	Email           *string         `json:"email" validate:"omitempty,email"`
+	BusinessAddress json.RawMessage `json:"business_address"`
+}
+
+type patchResponse struct {
+	meResponse
+	// EmailChangePending is true when a verification token was mailed to a new
+	// address; the account email only switches once it is confirmed.
+	EmailChangePending bool   `json:"email_change_pending"`
+	PendingEmail       string `json:"pending_email,omitempty"`
+}
+
+// Patch handles PATCH /api/v1/me. It edits the limited self-service fields
+// (email — verify-before-switch; business_address). The body must contain at
+// least one of those fields.
+func (h *Handler) Patch(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := session.AccountIDFromContext(r.Context())
+	if !ok {
+		handlers.WriteAPIError(w, r, apierr.Unauthenticated(""))
+		return
+	}
+
+	var req patchRequest
+	if err := handlers.DecodeAndValidate(r, &req); err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
+
+	in := profile.UpdateInput{Email: req.Email}
+	if req.BusinessAddress != nil {
+		var addr map[string]any
+		if err := json.Unmarshal(req.BusinessAddress, &addr); err != nil {
+			handlers.WriteAPIError(w, r, apierr.ValidationFailed(
+				"business_address must be a JSON object",
+				[]apierr.FieldDetail{{Field: "business_address", Issue: "must be an object"}}))
+			return
+		}
+		in.BusinessAddress = addr
+		in.SetBusinessAddress = true
+	}
+
+	if in.Email == nil && !in.SetBusinessAddress {
+		handlers.WriteAPIError(w, r, apierr.ValidationFailed("no updatable fields provided", nil))
+		return
+	}
+
+	res, err := h.profile.Update(r.Context(), accountID, in)
+	if err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
+
+	response.WriteJSON(w, http.StatusOK, patchResponse{
+		meResponse:         toMeResponse(res.Account),
+		EmailChangePending: res.EmailChangePending,
+		PendingEmail:       res.PendingEmail,
+	})
+}
+
+type verifyEmailRequest struct {
+	Token string `json:"token" validate:"required"`
+}
+
+// VerifyEmail handles POST /api/v1/me/email/verify. It completes a pending email
+// change by consuming the token mailed to the new address.
+func (h *Handler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := session.AccountIDFromContext(r.Context())
+	if !ok {
+		handlers.WriteAPIError(w, r, apierr.Unauthenticated(""))
+		return
+	}
+
+	var req verifyEmailRequest
+	if err := handlers.DecodeAndValidate(r, &req); err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
+
+	account, err := h.profile.ConfirmEmailChange(r.Context(), accountID, req.Token)
+	if err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
+
+	response.WriteJSON(w, http.StatusOK, toMeResponse(account))
 }

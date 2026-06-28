@@ -357,6 +357,97 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+    patch:
+      tags: [Account]
+      operationId: patchMe
+      summary: Update account (limited fields)
+      description: >
+        Authenticated self-service edit of a limited set of fields. Changing
+        `email` does not take effect immediately: a verification token is mailed
+        to the new address and the current email keeps working until the change
+        is confirmed at `POST /api/v1/me/email/verify`. `business_address` (object)
+        is only accepted for business accounts and is persisted immediately.
+        At least one field must be supplied. Security-sensitive fields (phone,
+        password) are changed through their own dedicated endpoints.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MePatchRequest"
+            example:
+              email: new-address@example.com
+      responses:
+        "200":
+          description: >
+            Updated account. When an email change was requested,
+            `email_change_pending` is true and `pending_email` holds the address
+            awaiting verification (the `email` field still shows the current one).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MePatchResponse"
+        "400":
+          description: Validation failed or no updatable fields supplied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Requested email is already in use by another account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/me/email/verify:
+    post:
+      tags: [Account]
+      operationId: postMeEmailVerify
+      summary: Confirm a pending email change
+      description: >
+        Completes an email change started by `PATCH /api/v1/me`. Supply the
+        single-use token mailed to the new address; on success the account email
+        switches to the new address and is marked verified.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MeEmailVerifyRequest"
+            example:
+              token: rXf9...token...
+      responses:
+        "200":
+          description: Email changed and verified; returns the updated account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
+        "400":
+          description: Invalid or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: New email was taken before the change could be confirmed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
 components:
   schemas:
@@ -638,3 +729,42 @@ components:
         created_at:
           type: string
           format: date-time
+
+    MePatchRequest:
+      type: object
+      description: >
+        At least one field must be present. `email` starts a verify-before-switch
+        change; `business_address` (business accounts only) is applied immediately.
+      minProperties: 1
+      properties:
+        email:
+          type: string
+          format: email
+          description: New email; triggers a verification token to the new address.
+        business_address:
+          type: object
+          additionalProperties: true
+          description: Free-form address object; business accounts only.
+      additionalProperties: false
+
+    MePatchResponse:
+      allOf:
+        - $ref: "#/components/schemas/MeResponse"
+        - type: object
+          required: [email_change_pending]
+          properties:
+            email_change_pending:
+              type: boolean
+              description: True when a verification token was mailed to a new address.
+            pending_email:
+              type: string
+              format: email
+              description: The address awaiting verification, when a change is pending.
+
+    MeEmailVerifyRequest:
+      type: object
+      required: [token]
+      properties:
+        token:
+          type: string
+          description: The single-use token delivered to the new email address.
