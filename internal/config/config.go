@@ -51,6 +51,10 @@ type Config struct {
 	EmailProvider string // fake (real providers added as they land)
 	EmailFrom     string // sender address for transactional mail
 
+	// Field-level encryption (spec §9.3). Local AES adapter in dev; KMS later.
+	FieldEncryptionKey string // secret for reversible field encryption
+	BlindIndexKey      string // separate secret for deterministic blind indexes
+
 	// User sessions (Redis, spec §09.2).
 	SessionSecret       string
 	SessionCookieName   string
@@ -180,6 +184,25 @@ func Load() (*Config, error) {
 		missing = append(missing, "MSG91_AUTH_KEY (required when SMS_PROVIDER=msg91)")
 	}
 
+	// Field-encryption secrets: required outside development, dev-default locally.
+	cfg.FieldEncryptionKey = os.Getenv("FIELD_ENCRYPTION_KEY")
+	cfg.BlindIndexKey = os.Getenv("BLIND_INDEX_KEY")
+	if env == "development" {
+		if cfg.FieldEncryptionKey == "" {
+			cfg.FieldEncryptionKey = devFieldEncryptionKey
+		}
+		if cfg.BlindIndexKey == "" {
+			cfg.BlindIndexKey = devBlindIndexKey
+		}
+	} else {
+		if cfg.FieldEncryptionKey == "" {
+			missing = append(missing, "FIELD_ENCRYPTION_KEY")
+		}
+		if cfg.BlindIndexKey == "" {
+			missing = append(missing, "BLIND_INDEX_KEY")
+		}
+	}
+
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("missing required env vars: %s", strings.Join(missing, ", "))
 	}
@@ -226,3 +249,10 @@ func loadMSG91FlowOverrides() map[template.Key]string {
 }
 
 const devSessionSecret = "dev-only-insecure-session-secret-32chars!"
+
+// Dev-only field-encryption secrets. Never used outside development (Load
+// requires real values for staging/production).
+const (
+	devFieldEncryptionKey = "dev-only-insecure-field-encryption-key"
+	devBlindIndexKey      = "dev-only-insecure-blind-index-key"
+)

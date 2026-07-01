@@ -449,6 +449,173 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /api/v1/me/applicants:
+    get:
+      tags: [Applicants]
+      operationId: listApplicants
+      summary: List applicants
+      description: Returns the authenticated account's applicants (soft-deleted excluded).
+      responses:
+        "200":
+          description: Applicants for the account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApplicantListResponse"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      tags: [Applicants]
+      operationId: createApplicant
+      summary: Create an applicant
+      description: >
+        Adds a person the account can file visas for. The passport number, when
+        supplied, is field-encrypted at rest; responses only ever return its last
+        four digits. Passport numbers are unique per account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApplicantCreateRequest"
+            example:
+              first_name: Ada
+              last_name: Lovelace
+              date_of_birth: "1990-05-10"
+              gender: female
+              nationality: IND
+              passport_number: Z9876543
+              passport_expiry_date: "2031-05-10"
+              passport_issuing_country: IND
+      responses:
+        "201":
+          description: Created applicant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Applicant"
+        "400":
+          description: Validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: An applicant with this passport number already exists.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/me/applicants/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Applicants]
+      operationId: getApplicant
+      summary: Get an applicant
+      responses:
+        "200":
+          description: The applicant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Applicant"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Applicant not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    patch:
+      tags: [Applicants]
+      operationId: updateApplicant
+      summary: Update an applicant
+      description: >
+        Partial update; only supplied fields change. Supplying passport_number
+        re-encrypts it and refreshes last4.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApplicantUpdateRequest"
+            example:
+              last_name: Byron
+              passport_number: K1112223
+      responses:
+        "200":
+          description: Updated applicant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Applicant"
+        "400":
+          description: Validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Applicant not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Another applicant already has this passport number.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      tags: [Applicants]
+      operationId: deleteApplicant
+      summary: Delete an applicant
+      description: Soft-deletes the applicant.
+      responses:
+        "204":
+          description: Deleted.
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Applicant not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
 components:
   schemas:
     LivenessStatus:
@@ -768,3 +935,136 @@ components:
         token:
           type: string
           description: The single-use token delivered to the new email address.
+
+    Applicant:
+      type: object
+      required:
+        [id, first_name, last_name, date_of_birth, gender, nationality, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        first_name:
+          type: string
+        middle_name:
+          type: string
+        last_name:
+          type: string
+        date_of_birth:
+          type: string
+          format: date
+        gender:
+          type: string
+          enum: [male, female, other]
+        nationality:
+          type: string
+          description: ISO 3166-1 alpha-3 country code.
+        passport_number_last4:
+          type: string
+          description: Last four digits of the passport number; the full number is never returned.
+        passport_expiry_date:
+          type: string
+          format: date
+        passport_issuing_country:
+          type: string
+          description: ISO 3166-1 alpha-3 country code.
+        phone:
+          type: string
+        email:
+          type: string
+          format: email
+        address:
+          type: object
+          additionalProperties: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ApplicantListResponse:
+      type: object
+      required: [applicants]
+      properties:
+        applicants:
+          type: array
+          items:
+            $ref: "#/components/schemas/Applicant"
+
+    ApplicantCreateRequest:
+      type: object
+      required: [first_name, last_name, date_of_birth, gender, nationality]
+      properties:
+        first_name:
+          type: string
+        middle_name:
+          type: string
+        last_name:
+          type: string
+        date_of_birth:
+          type: string
+          format: date
+        gender:
+          type: string
+          enum: [male, female, other]
+        nationality:
+          type: string
+          description: ISO 3166-1 alpha-3 country code.
+        passport_number:
+          type: string
+          minLength: 5
+          maxLength: 20
+          description: Field-encrypted at rest; unique per account.
+        passport_expiry_date:
+          type: string
+          format: date
+        passport_issuing_country:
+          type: string
+          description: ISO 3166-1 alpha-3 country code.
+        phone:
+          type: string
+        email:
+          type: string
+          format: email
+        address:
+          type: object
+          additionalProperties: true
+      additionalProperties: false
+
+    ApplicantUpdateRequest:
+      type: object
+      description: Partial update; only supplied fields are changed.
+      properties:
+        first_name:
+          type: string
+        middle_name:
+          type: string
+        last_name:
+          type: string
+        date_of_birth:
+          type: string
+          format: date
+        gender:
+          type: string
+          enum: [male, female, other]
+        nationality:
+          type: string
+        passport_number:
+          type: string
+          minLength: 5
+          maxLength: 20
+        passport_expiry_date:
+          type: string
+          format: date
+        passport_issuing_country:
+          type: string
+        phone:
+          type: string
+        email:
+          type: string
+          format: email
+        address:
+          type: object
+          additionalProperties: true
+      additionalProperties: false

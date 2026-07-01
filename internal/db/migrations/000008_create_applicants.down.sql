@@ -1,0 +1,2 @@
+DROP TABLE IF EXISTS applicants;
+DROP TYPE IF EXISTS gender;
