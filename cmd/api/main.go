@@ -82,7 +82,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	srv := server.New(cfg, logger, pool, rdb, sessions, auth, me)
+	applicants, err := wiring.ApplicantsHandler(cfg, pool)
+	if err != nil {
+		logger.Error("applicants wiring failed", "err", err)
+		os.Exit(1)
+	}
+
+	srv := server.New(cfg, logger, pool, rdb, sessions, auth, me, applicants)
 
 	logger.Info("starting API server", "port", cfg.Port)
 	if err := srv.Run(ctx); err != nil {
