@@ -30,6 +30,8 @@ tags:
     description: The authenticated account's own profile and resources.
   - name: Catalogue
     description: Public catalogue of destinations, visa types, and pricing (no auth).
+  - name: Bookings
+    description: The authenticated account's bookings and applications.
 
 paths:
   /healthz:
@@ -797,6 +799,237 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /api/v1/bookings:
+    get:
+      tags: [Bookings]
+      operationId: listBookings
+      summary: List bookings
+      description: Returns the authenticated account's bookings.
+      responses:
+        "200":
+          description: The account's bookings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingListResponse"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      tags: [Bookings]
+      operationId: createBooking
+      summary: Create a draft booking
+      description: >
+        Creates a draft booking with one application per applicant. Fees are
+        computed from the catalogue pricing and locked onto each application.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BookingCreateRequest"
+            example:
+              destination_country_code: FRA
+              visa_type_id: 3aacdaa4-92ef-44c1-867d-40a5dab88a9d
+              processing_speed: normal
+              applicant_ids: ["b36e1cb8-1e54-4fa5-bf53-9e3ffc8cd7f8"]
+      responses:
+        "201":
+          description: Created draft booking.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingCreateResponse"
+        "400":
+          description: Validation failed (unknown applicant/visa type, mismatched country, no pricing).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: An applicant already has an active application for this destination and visa type.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/bookings/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Bookings]
+      operationId: getBooking
+      summary: Get a booking
+      description: Returns the booking with its applications nested.
+      responses:
+        "200":
+          description: The booking.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingDetail"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Booking not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    patch:
+      tags: [Bookings]
+      operationId: updateBooking
+      summary: Update a draft booking
+      description: >
+        Partial update of a draft booking (processing speed, validity, entry
+        type, applicant set). Any change re-prices the booking. Only allowed
+        while the booking is a draft.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BookingUpdateRequest"
+            example:
+              processing_speed: express
+      responses:
+        "200":
+          description: Updated booking.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BookingDetail"
+        "400":
+          description: Validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Booking not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Booking is not editable, or an applicant clash.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      tags: [Bookings]
+      operationId: cancelBooking
+      summary: Cancel a booking
+      description: Cancels the booking. Only allowed while draft or awaiting payment.
+      responses:
+        "200":
+          description: The cancelled booking.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Booking"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Booking not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Booking cannot be cancelled in its current state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/bookings/{id}/applications:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Bookings]
+      operationId: listBookingApplications
+      summary: List a booking's applications
+      responses:
+        "200":
+          description: The booking's applications.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApplicationListResponse"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Booking not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/applications/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Bookings]
+      operationId: getApplication
+      summary: Get an application
+      responses:
+        "200":
+          description: The application.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Application"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Application not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
 components:
   schemas:
     LivenessStatus:
@@ -1448,3 +1681,185 @@ components:
         quote_valid_until:
           type: string
           format: date-time
+
+    Booking:
+      type: object
+      required:
+        [id, status, destination_country_code, visa_type_id, processing_speed, total_amount_paise, currency, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [draft, awaiting_payment, paid, processing, closed, cancelled]
+        destination_country_code:
+          type: string
+        visa_type_id:
+          type: string
+          format: uuid
+        processing_speed:
+          type: string
+          enum: [normal, express, super_express]
+        validity_label:
+          type: string
+        entry_type:
+          type: string
+          enum: [single, multiple]
+        total_amount_paise:
+          type: integer
+          format: int64
+        currency:
+          type: string
+        cancelled_at:
+          type: string
+          format: date-time
+        cancellation_reason:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    Application:
+      type: object
+      required:
+        [id, booking_id, applicant_id, user_facing_status, destination_country_code, visa_type_id, processing_speed, service_fee_paise, embassy_fee_paise, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        booking_id:
+          type: string
+          format: uuid
+        applicant_id:
+          type: string
+          format: uuid
+        user_facing_status:
+          type: string
+          enum: [draft, submitted, processing, decision, closed]
+        destination_country_code:
+          type: string
+        visa_type_id:
+          type: string
+          format: uuid
+        processing_speed:
+          type: string
+          enum: [normal, express, super_express]
+        service_fee_paise:
+          type: integer
+          format: int64
+        embassy_fee_paise:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    BookingDetail:
+      allOf:
+        - $ref: "#/components/schemas/Booking"
+        - type: object
+          required: [applications]
+          properties:
+            applications:
+              type: array
+              items:
+                $ref: "#/components/schemas/Application"
+
+    BookingListResponse:
+      type: object
+      required: [bookings]
+      properties:
+        bookings:
+          type: array
+          items:
+            $ref: "#/components/schemas/Booking"
+
+    ApplicationListResponse:
+      type: object
+      required: [applications]
+      properties:
+        applications:
+          type: array
+          items:
+            $ref: "#/components/schemas/Application"
+
+    BookingCreateRequest:
+      type: object
+      required: [destination_country_code, visa_type_id, processing_speed, applicant_ids]
+      properties:
+        destination_country_code:
+          type: string
+          minLength: 3
+          maxLength: 3
+          description: ISO 3166-1 alpha-3; must match the visa type's country.
+        visa_type_id:
+          type: string
+          format: uuid
+        processing_speed:
+          type: string
+          enum: [normal, express, super_express]
+        validity_label:
+          type: string
+        entry_type:
+          type: string
+          enum: [single, multiple]
+        applicant_ids:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: uuid
+      additionalProperties: false
+
+    BookingUpdateRequest:
+      type: object
+      description: Partial update of a draft booking; any change re-prices it.
+      properties:
+        processing_speed:
+          type: string
+          enum: [normal, express, super_express]
+        validity_label:
+          type: string
+        entry_type:
+          type: string
+          enum: [single, multiple]
+        applicant_ids:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            format: uuid
+      additionalProperties: false
+
+    BookingCreateResponse:
+      type: object
+      required: [booking_id, status, estimated_total_paise, applications]
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [draft, awaiting_payment, paid, processing, closed, cancelled]
+        estimated_total_paise:
+          type: integer
+          format: int64
+        applications:
+          type: array
+          items:
+            type: object
+            required: [application_id, applicant_id]
+            properties:
+              application_id:
+                type: string
+                format: uuid
+              applicant_id:
+                type: string
+                format: uuid
