@@ -3,6 +3,8 @@ package repo
 import (
 	"context"
 
+	"github.com/google/uuid"
+
 	"github.com/itachi47/stampr-backend/internal/domain"
 )
 
@@ -13,4 +15,6 @@ type VisaTypeRepo interface {
 	ListByCountry(ctx context.Context, countryCode string) ([]*domain.VisaType, error)
 	// GetByCountryAndCode returns one active visa type, or ErrNotFound.
 	GetByCountryAndCode(ctx context.Context, countryCode, code string) (*domain.VisaType, error)
+	// GetByID returns one active visa type by id, or ErrNotFound.
+	GetByID(ctx context.Context, id uuid.UUID) (*domain.VisaType, error)
 }

@@ -58,6 +58,13 @@ func (r *VisaTypeRepo) GetByCountryAndCode(ctx context.Context, countryCode, cod
 	return scanVisaType(r.pool.QueryRow(ctx, q, countryCode, code))
 }
 
+func (r *VisaTypeRepo) GetByID(ctx context.Context, id uuid.UUID) (*domain.VisaType, error) {
+	q := `SELECT ` + visaTypeColumns + `
+		FROM visa_types
+		WHERE id = $1::uuid AND is_active`
+	return scanVisaType(r.pool.QueryRow(ctx, q, id.String()))
+}
+
 func scanVisaType(row pgx.Row) (*domain.VisaType, error) {
 	var (
 		vt    domain.VisaType
