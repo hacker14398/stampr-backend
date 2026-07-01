@@ -19,6 +19,9 @@ var ErrNotFound = errors.New("not found")
 // email or phone).
 var ErrConflict = errors.New("conflict")
 
+// ErrInvalidCursor is returned when a pagination cursor cannot be decoded.
+var ErrInvalidCursor = errors.New("invalid cursor")
+
 // AccountRepo is the storage contract for accounts.
 type AccountRepo interface {
 	// Create inserts a new account. On success it populates a.ID, a.CreatedAt,
