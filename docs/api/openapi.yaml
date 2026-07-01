@@ -28,6 +28,8 @@ tags:
     description: User authentication (signup, OTP verification, login, logout).
   - name: Account
     description: The authenticated account's own profile and resources.
+  - name: Catalogue
+    description: Public catalogue of destinations, visa types, and pricing (no auth).
 
 paths:
   /healthz:
@@ -616,6 +618,185 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /api/v1/destinations:
+    get:
+      tags: [Catalogue]
+      operationId: listDestinations
+      summary: List destinations
+      description: >
+        Public, no auth. Returns active destinations with derived aggregates
+        (visa type count and cheapest configured total fee). Keyset paginated.
+      parameters:
+        - name: search
+          in: query
+          schema: { type: string }
+          description: Case-insensitive substring match on display name or country code.
+        - name: popular
+          in: query
+          schema: { type: boolean }
+          description: When true, only ranked destinations, best-ranked first.
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: cursor
+          in: query
+          schema: { type: string }
+          description: Opaque cursor from a prior page's next_cursor.
+      responses:
+        "200":
+          description: A page of destinations.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DestinationListResponse"
+        "400":
+          description: Invalid cursor or query.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/destinations/suggest:
+    get:
+      tags: [Catalogue]
+      operationId: suggestDestinations
+      summary: Auto-suggest destinations
+      description: Public, no auth. Returns up to 8 active destinations matching the query.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Matching destinations.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DestinationSuggestResponse"
+        "400":
+          description: Missing query.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/destinations/{country_code}:
+    parameters:
+      - name: country_code
+        in: path
+        required: true
+        schema: { type: string, minLength: 3, maxLength: 3 }
+        description: ISO 3166-1 alpha-3 country code.
+    get:
+      tags: [Catalogue]
+      operationId: getDestination
+      summary: Get a destination
+      description: Public, no auth. Returns the active destination and its active visa types.
+      responses:
+        "200":
+          description: The destination with its visa types.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DestinationDetail"
+        "400":
+          description: Invalid country code.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Destination not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/destinations/{country_code}/visa-types/{visa_type_code}:
+    parameters:
+      - name: country_code
+        in: path
+        required: true
+        schema: { type: string, minLength: 3, maxLength: 3 }
+      - name: visa_type_code
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Catalogue]
+      operationId: getVisaType
+      summary: Get a visa type
+      description: Public, no auth. Returns the active visa type including its pricing matrix.
+      responses:
+        "200":
+          description: The visa type with its pricing matrix.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VisaTypeDetail"
+        "400":
+          description: Invalid country code.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Visa type not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/destinations/{country_code}/visa-types/{visa_type_code}/quote:
+    parameters:
+      - name: country_code
+        in: path
+        required: true
+        schema: { type: string, minLength: 3, maxLength: 3 }
+      - name: visa_type_code
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [Catalogue]
+      operationId: quoteVisaType
+      summary: Price a quote
+      description: >
+        Public, no auth. Prices a hypothetical booking: resolves the most
+        specific active pricing row per applicant and applies any qualifying
+        group discount. All amounts are in paise (INR).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QuoteRequest"
+            example:
+              processing_speed: normal
+              applicants:
+                - { age_band: adult }
+                - { age_band: minor }
+      responses:
+        "200":
+          description: The priced quote.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QuoteResponse"
+        "400":
+          description: Validation failed or no pricing configured for the options.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Visa type not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
 components:
   schemas:
     LivenessStatus:
@@ -1068,3 +1249,202 @@ components:
           type: object
           additionalProperties: true
       additionalProperties: false
+
+    Destination:
+      type: object
+      required: [country_code, display_name]
+      properties:
+        country_code:
+          type: string
+          description: ISO 3166-1 alpha-3 country code.
+        display_name:
+          type: string
+        image_url:
+          type: string
+        description:
+          type: string
+        popularity_rank:
+          type: integer
+
+    DestinationListItem:
+      allOf:
+        - $ref: "#/components/schemas/Destination"
+        - type: object
+          required: [visa_types_count]
+          properties:
+            visa_types_count:
+              type: integer
+            starting_price_paise:
+              type: integer
+              format: int64
+              description: Cheapest configured total fee (service + embassy) across the destination.
+
+    DestinationListResponse:
+      type: object
+      required: [destinations, has_more]
+      properties:
+        destinations:
+          type: array
+          items:
+            $ref: "#/components/schemas/DestinationListItem"
+        next_cursor:
+          type: [string, "null"]
+        has_more:
+          type: boolean
+
+    DestinationSuggestResponse:
+      type: object
+      required: [destinations]
+      properties:
+        destinations:
+          type: array
+          items:
+            $ref: "#/components/schemas/Destination"
+
+    DestinationDetail:
+      allOf:
+        - $ref: "#/components/schemas/Destination"
+        - type: object
+          required: [visa_types]
+          properties:
+            visa_types:
+              type: array
+              items:
+                $ref: "#/components/schemas/VisaType"
+
+    VisaType:
+      type: object
+      required: [id, code, display_name, default_processing_days]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        display_name:
+          type: string
+        description:
+          type: string
+        requirements_markdown:
+          type: string
+        default_processing_days:
+          type: integer
+
+    VisaTypeDetail:
+      allOf:
+        - $ref: "#/components/schemas/VisaType"
+        - type: object
+          required: [country_code, pricing]
+          properties:
+            country_code:
+              type: string
+            pricing:
+              type: array
+              items:
+                $ref: "#/components/schemas/PricingEntry"
+
+    PricingEntry:
+      type: object
+      required: [id, processing_speed, applicant_age_band, service_fee_paise, embassy_fee_paise]
+      properties:
+        id:
+          type: string
+          format: uuid
+        processing_speed:
+          type: string
+          enum: [normal, express, super_express]
+        validity_label:
+          type: string
+          description: Null means the row applies to all validity periods.
+        entry_type:
+          type: string
+          enum: [single, multiple]
+          description: Null means the row applies to all entry types.
+        applicant_age_band:
+          type: string
+          enum: [adult, minor]
+        service_fee_paise:
+          type: integer
+          format: int64
+        embassy_fee_paise:
+          type: integer
+          format: int64
+        min_applicants_for_group_discount:
+          type: integer
+        group_discount_percent:
+          type: integer
+
+    QuoteRequest:
+      type: object
+      required: [processing_speed, applicants]
+      properties:
+        processing_speed:
+          type: string
+          enum: [normal, express, super_express]
+        validity_label:
+          type: string
+        entry_type:
+          type: string
+          enum: [single, multiple]
+        applicants:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [age_band]
+            properties:
+              age_band:
+                type: string
+                enum: [adult, minor]
+            additionalProperties: false
+      additionalProperties: false
+
+    QuoteResponse:
+      type: object
+      required:
+        [country_code, visa_type_code, processing_speed, line_items, subtotal_paise, group_discount_paise, total_paise, currency, quote_valid_until]
+      properties:
+        country_code:
+          type: string
+        visa_type_code:
+          type: string
+        processing_speed:
+          type: string
+          enum: [normal, express, super_express]
+        validity_label:
+          type: string
+        entry_type:
+          type: string
+          enum: [single, multiple]
+        line_items:
+          type: array
+          items:
+            type: object
+            required: [age_band, service_fee_paise, embassy_fee_paise, total_paise]
+            properties:
+              age_band:
+                type: string
+                enum: [adult, minor]
+              service_fee_paise:
+                type: integer
+                format: int64
+              embassy_fee_paise:
+                type: integer
+                format: int64
+              total_paise:
+                type: integer
+                format: int64
+        subtotal_paise:
+          type: integer
+          format: int64
+        group_discount_paise:
+          type: integer
+          format: int64
+        total_paise:
+          type: integer
+          format: int64
+        currency:
+          type: string
+        quote_valid_until:
+          type: string
+          format: date-time

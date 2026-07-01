@@ -16,6 +16,7 @@ import (
 	"github.com/itachi47/stampr-backend/internal/config"
 	applicantshandler "github.com/itachi47/stampr-backend/internal/http/handlers/applicants"
 	authhandler "github.com/itachi47/stampr-backend/internal/http/handlers/auth"
+	cataloguehandler "github.com/itachi47/stampr-backend/internal/http/handlers/catalogue"
 	mehandler "github.com/itachi47/stampr-backend/internal/http/handlers/me"
 	"github.com/itachi47/stampr-backend/internal/http/response"
 	"github.com/itachi47/stampr-backend/internal/observability"
@@ -31,14 +32,15 @@ type Server struct {
 	auth       *authhandler.Handler
 	me         *mehandler.Handler
 	applicants *applicantshandler.Handler
+	catalogue  *cataloguehandler.Handler
 	router     chi.Router
 }
 
 // New wires the chi router with base middleware and health routes.
 //
 // Feature route groups are mounted in buildRouter as they are built.
-func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store, auth *authhandler.Handler, me *mehandler.Handler, applicants *applicantshandler.Handler) *Server {
-	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb, sessions: sessions, auth: auth, me: me, applicants: applicants}
+func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store, auth *authhandler.Handler, me *mehandler.Handler, applicants *applicantshandler.Handler, catalogue *cataloguehandler.Handler) *Server {
+	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb, sessions: sessions, auth: auth, me: me, applicants: applicants, catalogue: catalogue}
 	s.router = s.buildRouter()
 	return s
 }
@@ -64,6 +66,11 @@ func (s *Server) buildRouter() chi.Router {
 		}
 		if s.auth != nil {
 			r.Mount("/auth", s.auth.Routes())
+		}
+		// Public catalogue — no auth. Mounted outside the RequireAuth group;
+		// session.Load above still runs but is ignored by these handlers.
+		if s.catalogue != nil {
+			r.Mount("/destinations", s.catalogue.Routes())
 		}
 		if s.me != nil || s.applicants != nil {
 			r.Group(func(r chi.Router) {

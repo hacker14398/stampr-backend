@@ -61,6 +61,9 @@ type Config struct {
 	SessionCookieDomain string
 	SessionTTL          time.Duration
 	SessionSecure       bool
+
+	// Catalogue quote validity window (spec §5.5).
+	QuoteTTL time.Duration
 }
 
 // Load reads configuration from environment variables. It returns an error
@@ -166,6 +169,8 @@ func Load() (*Config, error) {
 		SessionCookieDomain: os.Getenv("SESSION_COOKIE_DOMAIN"),
 		SessionTTL:          optDur("SESSION_TTL", 30*24*time.Hour),
 		SessionSecure:       optBool("SESSION_SECURE", env != "development"),
+
+		QuoteTTL: optDur("QUOTE_TTL", 15*time.Minute),
 	}
 
 	if v := os.Getenv("SESSION_SECRET"); v != "" {

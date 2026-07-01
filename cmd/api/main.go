@@ -88,7 +88,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	srv := server.New(cfg, logger, pool, rdb, sessions, auth, me, applicants)
+	catalogue, err := wiring.CatalogueHandler(cfg, pool)
+	if err != nil {
+		logger.Error("catalogue wiring failed", "err", err)
+		os.Exit(1)
+	}
+
+	srv := server.New(cfg, logger, pool, rdb, sessions, auth, me, applicants, catalogue)
 
 	logger.Info("starting API server", "port", cfg.Port)
 	if err := srv.Run(ctx); err != nil {
