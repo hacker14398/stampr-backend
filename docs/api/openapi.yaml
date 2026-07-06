@@ -32,6 +32,8 @@ tags:
     description: Public catalogue of destinations, visa types, and pricing (no auth).
   - name: Bookings
     description: The authenticated account's bookings and applications.
+  - name: Payments
+    description: Razorpay payment orders, verification, and webhook (spec §5.7, §7.2).
 
 paths:
   /healthz:
@@ -1030,6 +1032,151 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /api/v1/payments/orders:
+    post:
+      tags: [Payments]
+      operationId: createPaymentOrder
+      summary: Create a payment order for a draft booking
+      description: >
+        Creates a Razorpay order and locks the booking to awaiting_payment (its
+        applications move to payment_pending). The Idempotency-Key header is
+        required: the same key on the same booking replays the original order;
+        the same key on a different booking is a 409 replay.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string }
+          description: Client-generated key that makes order creation idempotent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentOrderRequest"
+      responses:
+        "201":
+          description: The created order; hand razorpay_key_id + razorpay_order_id to Checkout.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentOrderResponse"
+        "400":
+          description: Missing Idempotency-Key or invalid body.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Booking not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Booking is not a draft, or the Idempotency-Key was reused for a different booking.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: Payment provider unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/payments/verify:
+    post:
+      tags: [Payments]
+      operationId: verifyPayment
+      summary: Verify a Checkout payment signature
+      description: >
+        Verifies the client handshake signature after Checkout completes. This
+        is a UI courtesy; the webhook is the source of truth for the booking's
+        paid state, so a successful verify does not change any state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentVerifyRequest"
+      responses:
+        "200":
+          description: Signature verified.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentVerifyResponse"
+        "400":
+          description: Invalid body or signature verification failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Payment not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/webhooks/razorpay:
+    post:
+      tags: [Payments]
+      operationId: razorpayWebhook
+      summary: Razorpay webhook receiver
+      description: >
+        Receives Razorpay events (payment.captured, payment.failed). No session
+        auth: the request is authenticated by the HMAC signature in the
+        X-Razorpay-Signature header, computed over the raw body. Responds 200 for
+        every non-retryable outcome (including an invalid signature); returns 5xx
+        only on a transient processing failure so the provider retries. Processing
+        is idempotent and deduped on the event id.
+      parameters:
+        - name: X-Razorpay-Signature
+          in: header
+          required: true
+          schema: { type: string }
+          description: HMAC-SHA256 of the raw body under the webhook secret.
+        - name: X-Razorpay-Event-Id
+          in: header
+          required: false
+          schema: { type: string }
+          description: Provider event id used to dedup retries.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Razorpay event envelope (opaque; verified by signature).
+      responses:
+        "200":
+          description: Acknowledged (processed, deduped, or dropped).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookAck"
+        "502":
+          description: Transient processing failure; provider should retry.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
 components:
   schemas:
     LivenessStatus:
@@ -1863,3 +2010,58 @@ components:
               applicant_id:
                 type: string
                 format: uuid
+
+    PaymentOrderRequest:
+      type: object
+      required: [booking_id]
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+      additionalProperties: false
+
+    PaymentOrderResponse:
+      type: object
+      required: [razorpay_order_id, razorpay_key_id, amount_paise, currency, booking_id]
+      properties:
+        razorpay_order_id:
+          type: string
+        razorpay_key_id:
+          type: string
+          description: Public key id passed to Razorpay Checkout.
+        amount_paise:
+          type: integer
+          format: int64
+        currency:
+          type: string
+        booking_id:
+          type: string
+          format: uuid
+
+    PaymentVerifyRequest:
+      type: object
+      required: [razorpay_order_id, razorpay_payment_id, razorpay_signature]
+      properties:
+        razorpay_order_id:
+          type: string
+        razorpay_payment_id:
+          type: string
+        razorpay_signature:
+          type: string
+      additionalProperties: false
+
+    PaymentVerifyResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [verified]
+
+    WebhookAck:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
