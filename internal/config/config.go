@@ -51,6 +51,12 @@ type Config struct {
 	EmailProvider string // fake (real providers added as they land)
 	EmailFrom     string // sender address for transactional mail
 
+	// Payment adapter (ADR-005). Provider selected by PAYMENT_PROVIDER; see internal/wiring.
+	PaymentProvider       string // fake | razorpay
+	RazorpayKeyID         string
+	RazorpayKeySecret     string
+	RazorpayWebhookSecret string
+
 	// Field-level encryption (spec §9.3). Local AES adapter in dev; KMS later.
 	FieldEncryptionKey string // secret for reversible field encryption
 	BlindIndexKey      string // separate secret for deterministic blind indexes
@@ -165,6 +171,11 @@ func Load() (*Config, error) {
 		EmailProvider: opt("EMAIL_PROVIDER", "fake"),
 		EmailFrom:     opt("EMAIL_FROM", "no-reply@example.com"),
 
+		PaymentProvider:       opt("PAYMENT_PROVIDER", defaultPaymentProvider(env)),
+		RazorpayKeyID:         os.Getenv("RAZORPAY_KEY_ID"),
+		RazorpayKeySecret:     os.Getenv("RAZORPAY_KEY_SECRET"),
+		RazorpayWebhookSecret: os.Getenv("RAZORPAY_WEBHOOK_SECRET"),
+
 		SessionCookieName:   opt("SESSION_COOKIE_NAME", session.CookieName),
 		SessionCookieDomain: os.Getenv("SESSION_COOKIE_DOMAIN"),
 		SessionTTL:          optDur("SESSION_TTL", 30*24*time.Hour),
@@ -187,6 +198,17 @@ func Load() (*Config, error) {
 
 	if cfg.SMSProvider == "msg91" && cfg.MSG91AuthKey == "" {
 		missing = append(missing, "MSG91_AUTH_KEY (required when SMS_PROVIDER=msg91)")
+	}
+
+	// Razorpay secrets are required only when the live gateway is selected; the
+	// fake gateway (default in dev) needs none.
+	if cfg.PaymentProvider == "razorpay" {
+		if cfg.RazorpayKeySecret == "" {
+			missing = append(missing, "RAZORPAY_KEY_SECRET (required when PAYMENT_PROVIDER=razorpay)")
+		}
+		if cfg.RazorpayWebhookSecret == "" {
+			missing = append(missing, "RAZORPAY_WEBHOOK_SECRET (required when PAYMENT_PROVIDER=razorpay)")
+		}
 	}
 
 	// Field-encryption secrets: required outside development, dev-default locally.
@@ -234,6 +256,13 @@ func defaultLogLevel(env string) string {
 func defaultSMSProvider(env string) string {
 	if env == "production" || env == "staging" {
 		return "msg91"
+	}
+	return "fake"
+}
+
+func defaultPaymentProvider(env string) string {
+	if env == "production" || env == "staging" {
+		return "razorpay"
 	}
 	return "fake"
 }

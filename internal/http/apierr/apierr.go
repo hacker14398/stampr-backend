@@ -100,6 +100,29 @@ func Conflict(message string) *Error {
 	return &Error{Code: CodeConflict, Message: message, Status: http.StatusConflict}
 }
 
+// IdempotencyKeyReplay returns a 409 for an Idempotency-Key reused with a
+// different request payload (spec §2.13, §7.2).
+func IdempotencyKeyReplay(message string) *Error {
+	if message == "" {
+		message = "idempotency key already used for a different request"
+	}
+	return &Error{Code: CodeIdempotencyKeyReplay, Message: message, Status: http.StatusConflict}
+}
+
+// DependencyFailure returns a 502 for an upstream dependency failure (Razorpay,
+// S3, …). The cause is for logging only (spec §6.1).
+func DependencyFailure(message string, cause error) *Error {
+	if message == "" {
+		message = "upstream dependency failure"
+	}
+	return &Error{
+		Code:    CodeDependencyFailure,
+		Message: message,
+		Status:  http.StatusBadGateway,
+		Cause:   cause,
+	}
+}
+
 // RateLimited returns a 429. retryAfter, when positive, is surfaced as the
 // Retry-After response header.
 func RateLimited(message string, retryAfter time.Duration) *Error {
