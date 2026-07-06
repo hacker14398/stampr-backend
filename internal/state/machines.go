@@ -29,6 +29,11 @@ func applicationTransitions() []transitionDef {
 		{from: s(domain.AppStatusDraft), to: s(domain.AppStatusDocumentsPending), actors: []Actor{ActorAccount}},
 		{from: s(domain.AppStatusDocumentsPending), to: s(domain.AppStatusPaymentPending), actors: []Actor{ActorSystem}},
 		{from: s(domain.AppStatusDocumentsPending), to: s(domain.AppStatusCancelled), actors: []Actor{ActorAccount}},
+		// Documents (S3/OCR) are deferred, so payment order creation moves an
+		// application straight from draft to payment_pending, and a failed/abandoned
+		// payment rolls it back (spec §4.1; documents-deferred shortcut).
+		{from: s(domain.AppStatusDraft), to: s(domain.AppStatusPaymentPending), actors: []Actor{ActorSystem}},
+		{from: s(domain.AppStatusPaymentPending), to: s(domain.AppStatusDraft), actors: []Actor{ActorSystem}},
 		{from: s(domain.AppStatusPaymentPending), to: s(domain.AppStatusPaymentCompleted), actors: []Actor{ActorSystem}},
 		{from: s(domain.AppStatusPaymentPending), to: s(domain.AppStatusCancelled), actors: []Actor{ActorAccount, ActorStaff}},
 		{from: s(domain.AppStatusPaymentCompleted), to: s(domain.AppStatusInternalReview), actors: []Actor{ActorSystem}},
