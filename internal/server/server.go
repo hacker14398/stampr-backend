@@ -16,6 +16,7 @@ import (
 	"github.com/itachi47/stampr-backend/internal/config"
 	applicantshandler "github.com/itachi47/stampr-backend/internal/http/handlers/applicants"
 	authhandler "github.com/itachi47/stampr-backend/internal/http/handlers/auth"
+	bookingshandler "github.com/itachi47/stampr-backend/internal/http/handlers/bookings"
 	cataloguehandler "github.com/itachi47/stampr-backend/internal/http/handlers/catalogue"
 	mehandler "github.com/itachi47/stampr-backend/internal/http/handlers/me"
 	"github.com/itachi47/stampr-backend/internal/http/response"
@@ -33,14 +34,15 @@ type Server struct {
 	me         *mehandler.Handler
 	applicants *applicantshandler.Handler
 	catalogue  *cataloguehandler.Handler
+	bookings   *bookingshandler.Handler
 	router     chi.Router
 }
 
 // New wires the chi router with base middleware and health routes.
 //
 // Feature route groups are mounted in buildRouter as they are built.
-func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store, auth *authhandler.Handler, me *mehandler.Handler, applicants *applicantshandler.Handler, catalogue *cataloguehandler.Handler) *Server {
-	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb, sessions: sessions, auth: auth, me: me, applicants: applicants, catalogue: catalogue}
+func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store, auth *authhandler.Handler, me *mehandler.Handler, applicants *applicantshandler.Handler, catalogue *cataloguehandler.Handler, bookings *bookingshandler.Handler) *Server {
+	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb, sessions: sessions, auth: auth, me: me, applicants: applicants, catalogue: catalogue, bookings: bookings}
 	s.router = s.buildRouter()
 	return s
 }
@@ -72,9 +74,13 @@ func (s *Server) buildRouter() chi.Router {
 		if s.catalogue != nil {
 			r.Mount("/destinations", s.catalogue.Routes())
 		}
-		if s.me != nil || s.applicants != nil {
+		if s.me != nil || s.applicants != nil || s.bookings != nil {
 			r.Group(func(r chi.Router) {
 				r.Use(session.RequireAuth(s.sessions))
+				if s.bookings != nil {
+					r.Mount("/bookings", s.bookings.BookingRoutes())
+					r.Mount("/applications", s.bookings.ApplicationRoutes())
+				}
 				if s.applicants != nil {
 					// Mount the more specific path first so it is not shadowed by
 					// the /me subrouter's catch-all.
