@@ -19,6 +19,7 @@ import (
 	bookingshandler "github.com/itachi47/stampr-backend/internal/http/handlers/bookings"
 	cataloguehandler "github.com/itachi47/stampr-backend/internal/http/handlers/catalogue"
 	mehandler "github.com/itachi47/stampr-backend/internal/http/handlers/me"
+	paymentshandler "github.com/itachi47/stampr-backend/internal/http/handlers/payments"
 	"github.com/itachi47/stampr-backend/internal/http/response"
 	"github.com/itachi47/stampr-backend/internal/observability"
 )
@@ -35,14 +36,15 @@ type Server struct {
 	applicants *applicantshandler.Handler
 	catalogue  *cataloguehandler.Handler
 	bookings   *bookingshandler.Handler
+	payments   *paymentshandler.Handler
 	router     chi.Router
 }
 
 // New wires the chi router with base middleware and health routes.
 //
 // Feature route groups are mounted in buildRouter as they are built.
-func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store, auth *authhandler.Handler, me *mehandler.Handler, applicants *applicantshandler.Handler, catalogue *cataloguehandler.Handler, bookings *bookingshandler.Handler) *Server {
-	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb, sessions: sessions, auth: auth, me: me, applicants: applicants, catalogue: catalogue, bookings: bookings}
+func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store, auth *authhandler.Handler, me *mehandler.Handler, applicants *applicantshandler.Handler, catalogue *cataloguehandler.Handler, bookings *bookingshandler.Handler, payments *paymentshandler.Handler) *Server {
+	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb, sessions: sessions, auth: auth, me: me, applicants: applicants, catalogue: catalogue, bookings: bookings, payments: payments}
 	s.router = s.buildRouter()
 	return s
 }
@@ -74,12 +76,20 @@ func (s *Server) buildRouter() chi.Router {
 		if s.catalogue != nil {
 			r.Mount("/destinations", s.catalogue.Routes())
 		}
-		if s.me != nil || s.applicants != nil || s.bookings != nil {
+		// Razorpay webhook — no session auth; authenticated by HMAC over the raw
+		// body inside the handler (spec §7.2). Mounted outside RequireAuth.
+		if s.payments != nil {
+			r.Mount("/webhooks/razorpay", s.payments.WebhookRoutes())
+		}
+		if s.me != nil || s.applicants != nil || s.bookings != nil || s.payments != nil {
 			r.Group(func(r chi.Router) {
 				r.Use(session.RequireAuth(s.sessions))
 				if s.bookings != nil {
 					r.Mount("/bookings", s.bookings.BookingRoutes())
 					r.Mount("/applications", s.bookings.ApplicationRoutes())
+				}
+				if s.payments != nil {
+					r.Mount("/payments", s.payments.Routes())
 				}
 				if s.applicants != nil {
 					// Mount the more specific path first so it is not shadowed by

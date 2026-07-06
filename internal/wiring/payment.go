@@ -4,10 +4,14 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/itachi47/stampr-backend/internal/config"
+	paymentshandler "github.com/itachi47/stampr-backend/internal/http/handlers/payments"
 	"github.com/itachi47/stampr-backend/internal/payment"
 	paymentfake "github.com/itachi47/stampr-backend/internal/payment/fake"
 	"github.com/itachi47/stampr-backend/internal/payment/razorpay"
+	"github.com/itachi47/stampr-backend/internal/repo/postgres"
 )
 
 // PaymentGateway selects and returns the configured payment adapter.
@@ -29,4 +33,20 @@ func PaymentGateway(cfg *config.Config, log *slog.Logger) (payment.Gateway, erro
 	default:
 		return nil, fmt.Errorf("unknown PAYMENT_PROVIDER %q (want fake or razorpay)", cfg.PaymentProvider)
 	}
+}
+
+// PaymentsHandler wires the /api/v1/payments and /api/v1/webhooks/razorpay
+// routes: the selected gateway plus the payment and booking repos.
+func PaymentsHandler(cfg *config.Config, pool *pgxpool.Pool, log *slog.Logger) (*paymentshandler.Handler, error) {
+	gateway, err := PaymentGateway(cfg, log)
+	if err != nil {
+		return nil, err
+	}
+	svc := payment.NewService(
+		postgres.NewPaymentRepo(pool),
+		postgres.NewBookingRepo(pool),
+		gateway,
+		log,
+	)
+	return paymentshandler.NewHandler(svc), nil
 }

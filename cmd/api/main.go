@@ -100,7 +100,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	srv := server.New(cfg, logger, pool, rdb, sessions, auth, me, applicants, catalogue, bookings)
+	payments, err := wiring.PaymentsHandler(cfg, pool, logger)
+	if err != nil {
+		logger.Error("payments wiring failed", "err", err)
+		os.Exit(1)
+	}
+
+	srv := server.New(cfg, logger, pool, rdb, sessions, auth, me, applicants, catalogue, bookings, payments)
 
 	logger.Info("starting API server", "port", cfg.Port)
 	if err := srv.Run(ctx); err != nil {
