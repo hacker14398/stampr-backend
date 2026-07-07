@@ -36,6 +36,8 @@ tags:
     description: Razorpay payment orders, verification, and webhook (spec §5.7, §7.2).
   - name: Documents
     description: Application supporting documents — upload, scan, download, delete (spec §5.6, §7.2).
+  - name: Applicant Documents
+    description: Applicant identity documents — upload, scan, download, delete (spec §2.3, §5.6).
 
 paths:
   /healthz:
@@ -1368,6 +1370,211 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /api/v1/me/applicants/{id}/documents:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Applicant Documents]
+      operationId: listApplicantDocuments
+      summary: List an applicant's documents
+      responses:
+        "200":
+          description: The applicant's active documents.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApplicantDocumentListResponse"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Applicant not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      tags: [Applicant Documents]
+      operationId: uploadApplicantDocument
+      summary: Upload an identity document
+      description: >
+        Uploads a file (PDF/JPEG/PNG, max 10 MB) to the applicant. The server
+        stores it, virus-scans it inline, and moves clean files to the clean
+        store (infected files to quarantine). An applicant may have at most one
+        active passport_scan.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [document_type, file]
+              properties:
+                document_type:
+                  type: string
+                  enum:
+                    - passport_scan
+                    - photo
+                    - address_proof
+                    - employment_letter
+                    - bank_statement
+                    - itr
+                    - pan_card
+                    - aadhaar
+                    - education_certificate
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "201":
+          description: The stored document with its resolved scan status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApplicantDocument"
+        "400":
+          description: Missing/invalid document_type or file.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Applicant not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: An active passport already exists for this applicant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: File exceeds the size limit.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "415":
+          description: Unsupported file type (only PDF/JPEG/PNG).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: Storage backend unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/me/applicants/{id}/documents/{doc_id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: doc_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Applicant Documents]
+      operationId: getApplicantDocument
+      summary: Get an applicant document
+      responses:
+        "200":
+          description: The document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApplicantDocument"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Document not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      tags: [Applicant Documents]
+      operationId: deleteApplicantDocument
+      summary: Delete an applicant document
+      responses:
+        "204":
+          description: Deleted.
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Document not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/me/applicants/{id}/documents/{doc_id}/download-url:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: doc_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Applicant Documents]
+      operationId: getApplicantDocumentDownloadURL
+      summary: Get a time-limited download URL
+      description: Returns a presigned URL for a clean document; other scan states are not downloadable.
+      responses:
+        "200":
+          description: A time-limited download URL.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DownloadURLResponse"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Document not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Document has not passed scanning.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
 components:
   schemas:
     LivenessStatus:
@@ -2321,3 +2528,63 @@ components:
         expires_at:
           type: string
           format: date-time
+
+    ApplicantDocument:
+      type: object
+      required:
+        - id
+        - applicant_id
+        - document_type
+        - original_filename
+        - mime_type
+        - file_size_bytes
+        - scan_status
+        - ocr_status
+        - uploaded_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        applicant_id:
+          type: string
+          format: uuid
+        document_type:
+          type: string
+          enum:
+            - passport_scan
+            - photo
+            - address_proof
+            - employment_letter
+            - bank_statement
+            - itr
+            - pan_card
+            - aadhaar
+            - education_certificate
+        original_filename:
+          type: string
+        mime_type:
+          type: string
+        file_size_bytes:
+          type: integer
+          format: int64
+        scan_status:
+          type: string
+          enum: [pending, clean, infected, error]
+        ocr_status:
+          type: string
+          enum: [not_applicable, pending, complete, failed]
+        uploaded_at:
+          type: string
+          format: date-time
+        scan_completed_at:
+          type: [string, "null"]
+          format: date-time
+
+    ApplicantDocumentListResponse:
+      type: object
+      required: [documents]
+      properties:
+        documents:
+          type: array
+          items:
+            $ref: "#/components/schemas/ApplicantDocument"
