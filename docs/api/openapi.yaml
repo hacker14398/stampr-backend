@@ -34,6 +34,8 @@ tags:
     description: The authenticated account's bookings and applications.
   - name: Payments
     description: Razorpay payment orders, verification, and webhook (spec §5.7, §7.2).
+  - name: Documents
+    description: Application supporting documents — upload, scan, download, delete (spec §5.6, §7.2).
 
 paths:
   /healthz:
@@ -1177,6 +1179,195 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /api/v1/applications/{id}/documents:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Documents]
+      operationId: listApplicationDocuments
+      summary: List an application's documents
+      responses:
+        "200":
+          description: The application's active documents.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DocumentListResponse"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Application not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      tags: [Documents]
+      operationId: uploadApplicationDocument
+      summary: Upload a supporting document
+      description: >
+        Uploads a file (PDF/JPEG/PNG, max 10 MB) to the application. The server
+        stores it, virus-scans it inline, and moves clean files to the clean
+        store (infected files to quarantine). The response carries the resolved
+        scan_status.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [document_type, file]
+              properties:
+                document_type:
+                  type: string
+                  enum:
+                    - travel_itinerary
+                    - hotel_booking
+                    - flight_booking
+                    - invitation_letter
+                    - cover_letter
+                    - sponsor_documents
+                    - additional_supporting
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "201":
+          description: The stored document with its resolved scan status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApplicationDocument"
+        "400":
+          description: Missing/invalid document_type or file.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Application not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: File exceeds the size limit.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "415":
+          description: Unsupported file type (only PDF/JPEG/PNG).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: Storage backend unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/documents/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Documents]
+      operationId: getDocument
+      summary: Get a document
+      responses:
+        "200":
+          description: The document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApplicationDocument"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Document not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      tags: [Documents]
+      operationId: deleteDocument
+      summary: Delete a document
+      responses:
+        "204":
+          description: Deleted.
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Document not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/documents/{id}/download-url:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Documents]
+      operationId: getDocumentDownloadURL
+      summary: Get a time-limited download URL
+      description: Returns a presigned URL for a clean document; other scan states are not downloadable.
+      responses:
+        "200":
+          description: A time-limited download URL.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DownloadURLResponse"
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Document not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Document has not passed scanning.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
 components:
   schemas:
     LivenessStatus:
@@ -2065,3 +2256,68 @@ components:
         status:
           type: string
           enum: [ok]
+
+    ApplicationDocument:
+      type: object
+      required:
+        - id
+        - application_id
+        - document_type
+        - original_filename
+        - mime_type
+        - file_size_bytes
+        - scan_status
+        - uploaded_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        application_id:
+          type: string
+          format: uuid
+        document_type:
+          type: string
+          enum:
+            - travel_itinerary
+            - hotel_booking
+            - flight_booking
+            - invitation_letter
+            - cover_letter
+            - sponsor_documents
+            - additional_supporting
+        original_filename:
+          type: string
+        mime_type:
+          type: string
+        file_size_bytes:
+          type: integer
+          format: int64
+        scan_status:
+          type: string
+          enum: [pending, clean, infected, error]
+        uploaded_at:
+          type: string
+          format: date-time
+        scan_completed_at:
+          type: [string, "null"]
+          format: date-time
+
+    DocumentListResponse:
+      type: object
+      required: [documents]
+      properties:
+        documents:
+          type: array
+          items:
+            $ref: "#/components/schemas/ApplicationDocument"
+
+    DownloadURLResponse:
+      type: object
+      required: [download_url, expires_at]
+      properties:
+        download_url:
+          type: string
+          format: uri
+        expires_at:
+          type: string
+          format: date-time

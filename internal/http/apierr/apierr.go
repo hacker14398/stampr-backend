@@ -21,6 +21,8 @@ const (
 	CodeNotFound             Code = "not_found"
 	CodeConflict             Code = "conflict"
 	CodeIdempotencyKeyReplay Code = "idempotency_key_replay"
+	CodePayloadTooLarge      Code = "payload_too_large"
+	CodeUnsupportedMediaType Code = "unsupported_media_type"
 	CodeRateLimited          Code = "rate_limited"
 	CodeDependencyFailure    Code = "dependency_failure"
 	CodeInternal             Code = "internal_error"
@@ -123,6 +125,22 @@ func DependencyFailure(message string, cause error) *Error {
 	}
 }
 
+// PayloadTooLarge returns a 413 for an upload exceeding the size limit.
+func PayloadTooLarge(message string) *Error {
+	if message == "" {
+		message = "payload too large"
+	}
+	return &Error{Code: CodePayloadTooLarge, Message: message, Status: http.StatusRequestEntityTooLarge}
+}
+
+// UnsupportedMediaType returns a 415 for a disallowed upload content type.
+func UnsupportedMediaType(message string) *Error {
+	if message == "" {
+		message = "unsupported media type"
+	}
+	return &Error{Code: CodeUnsupportedMediaType, Message: message, Status: http.StatusUnsupportedMediaType}
+}
+
 // RateLimited returns a 429. retryAfter, when positive, is surfaced as the
 // Retry-After response header.
 func RateLimited(message string, retryAfter time.Duration) *Error {
@@ -209,6 +227,10 @@ func expectedStatus(code Code) (int, bool) {
 		return http.StatusNotFound, true
 	case CodeConflict, CodeIdempotencyKeyReplay:
 		return http.StatusConflict, true
+	case CodePayloadTooLarge:
+		return http.StatusRequestEntityTooLarge, true
+	case CodeUnsupportedMediaType:
+		return http.StatusUnsupportedMediaType, true
 	case CodeRateLimited:
 		return http.StatusTooManyRequests, true
 	case CodeDependencyFailure:

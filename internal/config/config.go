@@ -70,6 +70,16 @@ type Config struct {
 
 	// Catalogue quote validity window (spec §5.5).
 	QuoteTTL time.Duration
+
+	// Document storage + antivirus adapters (ADR-005). Providers selected by
+	// STORAGE_PROVIDER / SCAN_PROVIDER; see internal/wiring.
+	StorageProvider         string // fake | s3
+	ScanProvider            string // fake | clamav
+	StorageRawBucket        string
+	StorageCleanBucket      string
+	StorageQuarantineBucket string
+	MaxUploadBytes          int64
+	DownloadURLTTL          time.Duration
 }
 
 // Load reads configuration from environment variables. It returns an error
@@ -182,6 +192,14 @@ func Load() (*Config, error) {
 		SessionSecure:       optBool("SESSION_SECURE", env != "development"),
 
 		QuoteTTL: optDur("QUOTE_TTL", 15*time.Minute),
+
+		StorageProvider:         opt("STORAGE_PROVIDER", defaultStorageProvider(env)),
+		ScanProvider:            opt("SCAN_PROVIDER", defaultScanProvider(env)),
+		StorageRawBucket:        opt("STORAGE_RAW_BUCKET", "uploads-raw"),
+		StorageCleanBucket:      opt("STORAGE_CLEAN_BUCKET", "uploads-clean"),
+		StorageQuarantineBucket: opt("STORAGE_QUARANTINE_BUCKET", "uploads-quarantine"),
+		MaxUploadBytes:          int64(optInt("MAX_UPLOAD_BYTES", 10<<20)),
+		DownloadURLTTL:          optDur("DOWNLOAD_URL_TTL", 15*time.Minute),
 	}
 
 	if v := os.Getenv("SESSION_SECRET"); v != "" {
@@ -208,6 +226,13 @@ func Load() (*Config, error) {
 		}
 		if cfg.RazorpayWebhookSecret == "" {
 			missing = append(missing, "RAZORPAY_WEBHOOK_SECRET (required when PAYMENT_PROVIDER=razorpay)")
+		}
+	}
+
+	// Real S3 storage needs its buckets; the in-memory fake (default in dev) does not.
+	if cfg.StorageProvider == "s3" {
+		if cfg.StorageRawBucket == "" || cfg.StorageCleanBucket == "" || cfg.StorageQuarantineBucket == "" {
+			missing = append(missing, "STORAGE_RAW_BUCKET/STORAGE_CLEAN_BUCKET/STORAGE_QUARANTINE_BUCKET (required when STORAGE_PROVIDER=s3)")
 		}
 	}
 
@@ -263,6 +288,20 @@ func defaultSMSProvider(env string) string {
 func defaultPaymentProvider(env string) string {
 	if env == "production" || env == "staging" {
 		return "razorpay"
+	}
+	return "fake"
+}
+
+func defaultStorageProvider(env string) string {
+	if env == "production" || env == "staging" {
+		return "s3"
+	}
+	return "fake"
+}
+
+func defaultScanProvider(env string) string {
+	if env == "production" || env == "staging" {
+		return "clamav"
 	}
 	return "fake"
 }

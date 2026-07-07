@@ -106,7 +106,13 @@ func main() {
 		os.Exit(1)
 	}
 
-	srv := server.New(cfg, logger, pool, rdb, sessions, auth, me, applicants, catalogue, bookings, payments)
+	documents, err := wiring.DocumentsHandler(cfg, pool, logger)
+	if err != nil {
+		logger.Error("documents wiring failed", "err", err)
+		os.Exit(1)
+	}
+
+	srv := server.New(cfg, logger, pool, rdb, sessions, auth, me, applicants, catalogue, bookings, payments, documents)
 
 	logger.Info("starting API server", "port", cfg.Port)
 	if err := srv.Run(ctx); err != nil {
