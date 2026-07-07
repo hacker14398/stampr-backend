@@ -1,0 +1,155 @@
+package documents_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/itachi47/stampr-backend/internal/auth/session"
+	"github.com/itachi47/stampr-backend/internal/document"
+	"github.com/itachi47/stampr-backend/internal/http/apierr"
+	"github.com/itachi47/stampr-backend/internal/http/handlers/documents"
+	scanfake "github.com/itachi47/stampr-backend/internal/scan/fake"
+	storagefake "github.com/itachi47/stampr-backend/internal/storage/fake"
+)
+
+// All cases here return before any repo access (session/validation checks and
+// the document_type allowlist check, which runs before ownership lookup), so a
+// service built over nil repos is safe.
+func newRouter() http.Handler {
+	svc := document.NewService(nil, nil, storagefake.New(), scanfake.New(),
+		document.Buckets{Raw: "raw", Clean: "clean", Quarantine: "quarantine"}, 1024, time.Minute)
+	h := documents.NewHandler(svc, 1024)
+	r := chi.NewRouter()
+	r.Post("/applications/{id}/documents", h.Upload)
+	r.Get("/applications/{id}/documents", h.ListForApplication)
+	r.Mount("/documents", h.DocumentRoutes())
+	return r
+}
+
+func withSession(req *http.Request) *http.Request {
+	ctx := session.WithSession(req.Context(), &session.Session{ID: "sess", AccountID: uuid.New()})
+	return req.WithContext(ctx)
+}
+
+func errorCode(t *testing.T, rr *httptest.ResponseRecorder) string {
+	t.Helper()
+	var resp struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return resp.Error.Code
+}
+
+// multipartBody builds a multipart form with the given fields. A field named
+// "file" is written as a file part; others as plain form values.
+func multipartBody(t *testing.T, fields map[string]string) (*bytes.Buffer, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if k == "file" {
+			fw, err := w.CreateFormFile("file", "doc.pdf")
+			if err != nil {
+				t.Fatalf("create file part: %v", err)
+			}
+			fw.Write([]byte(v))
+			continue
+		}
+		if err := w.WriteField(k, v); err != nil {
+			t.Fatalf("write field: %v", err)
+		}
+	}
+	w.Close()
+	return &buf, w.FormDataContentType()
+}
+
+func uploadURL() string { return "/applications/" + uuid.New().String() + "/documents" }
+
+func TestUploadRequiresSession(t *testing.T) {
+	body, ct := multipartBody(t, map[string]string{"document_type": "hotel_booking", "file": "%PDF-1.4 data"})
+	req := httptest.NewRequest(http.MethodPost, uploadURL(), body)
+	req.Header.Set("Content-Type", ct)
+	rr := httptest.NewRecorder()
+	newRouter().ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("status: %d body %s", rr.Code, rr.Body.String())
+	}
+	if code := errorCode(t, rr); code != string(apierr.CodeUnauthenticated) {
+		t.Fatalf("code: %q", code)
+	}
+}
+
+func TestUploadMissingDocumentType(t *testing.T) {
+	body, ct := multipartBody(t, map[string]string{"file": "%PDF-1.4 data"})
+	req := withSession(httptest.NewRequest(http.MethodPost, uploadURL(), body))
+	req.Header.Set("Content-Type", ct)
+	rr := httptest.NewRecorder()
+	newRouter().ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status: %d body %s", rr.Code, rr.Body.String())
+	}
+	if code := errorCode(t, rr); code != string(apierr.CodeValidationFailed) {
+		t.Fatalf("code: %q", code)
+	}
+}
+
+func TestUploadMissingFile(t *testing.T) {
+	body, ct := multipartBody(t, map[string]string{"document_type": "hotel_booking"})
+	req := withSession(httptest.NewRequest(http.MethodPost, uploadURL(), body))
+	req.Header.Set("Content-Type", ct)
+	rr := httptest.NewRecorder()
+	newRouter().ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status: %d body %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestUploadBadDocumentType(t *testing.T) {
+	// Reaches the service, but the document_type allowlist check runs before any
+	// repo access → 400 without touching the nil repos.
+	body, ct := multipartBody(t, map[string]string{"document_type": "not_a_type", "file": "%PDF-1.4 data"})
+	req := withSession(httptest.NewRequest(http.MethodPost, uploadURL(), body))
+	req.Header.Set("Content-Type", ct)
+	rr := httptest.NewRecorder()
+	newRouter().ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status: %d body %s", rr.Code, rr.Body.String())
+	}
+	if code := errorCode(t, rr); code != string(apierr.CodeValidationFailed) {
+		t.Fatalf("code: %q", code)
+	}
+}
+
+func TestGetInvalidID(t *testing.T) {
+	req := withSession(httptest.NewRequest(http.MethodGet, "/documents/not-a-uuid", nil))
+	rr := httptest.NewRecorder()
+	newRouter().ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status: %d", rr.Code)
+	}
+}
+
+func TestGetRequiresSession(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/documents/"+uuid.New().String(), nil)
+	rr := httptest.NewRecorder()
+	newRouter().ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("status: %d", rr.Code)
+	}
+}
