@@ -14,6 +14,7 @@ import (
 
 	"github.com/itachi47/stampr-backend/internal/auth/session"
 	"github.com/itachi47/stampr-backend/internal/config"
+	applicantdocshandler "github.com/itachi47/stampr-backend/internal/http/handlers/applicantdocs"
 	applicantshandler "github.com/itachi47/stampr-backend/internal/http/handlers/applicants"
 	authhandler "github.com/itachi47/stampr-backend/internal/http/handlers/auth"
 	bookingshandler "github.com/itachi47/stampr-backend/internal/http/handlers/bookings"
@@ -27,26 +28,27 @@ import (
 
 // Server wraps the HTTP server and its runtime dependencies.
 type Server struct {
-	cfg        *config.Config
-	logger     *slog.Logger
-	pool       *pgxpool.Pool
-	rdb        *redis.Client
-	sessions   *session.Store
-	auth       *authhandler.Handler
-	me         *mehandler.Handler
-	applicants *applicantshandler.Handler
-	catalogue  *cataloguehandler.Handler
-	bookings   *bookingshandler.Handler
-	payments   *paymentshandler.Handler
-	documents  *documentshandler.Handler
-	router     chi.Router
+	cfg           *config.Config
+	logger        *slog.Logger
+	pool          *pgxpool.Pool
+	rdb           *redis.Client
+	sessions      *session.Store
+	auth          *authhandler.Handler
+	me            *mehandler.Handler
+	applicants    *applicantshandler.Handler
+	catalogue     *cataloguehandler.Handler
+	bookings      *bookingshandler.Handler
+	payments      *paymentshandler.Handler
+	documents     *documentshandler.Handler
+	applicantDocs *applicantdocshandler.Handler
+	router        chi.Router
 }
 
 // New wires the chi router with base middleware and health routes.
 //
 // Feature route groups are mounted in buildRouter as they are built.
-func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store, auth *authhandler.Handler, me *mehandler.Handler, applicants *applicantshandler.Handler, catalogue *cataloguehandler.Handler, bookings *bookingshandler.Handler, payments *paymentshandler.Handler, documents *documentshandler.Handler) *Server {
-	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb, sessions: sessions, auth: auth, me: me, applicants: applicants, catalogue: catalogue, bookings: bookings, payments: payments, documents: documents}
+func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store, auth *authhandler.Handler, me *mehandler.Handler, applicants *applicantshandler.Handler, catalogue *cataloguehandler.Handler, bookings *bookingshandler.Handler, payments *paymentshandler.Handler, documents *documentshandler.Handler, applicantDocs *applicantdocshandler.Handler) *Server {
+	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb, sessions: sessions, auth: auth, me: me, applicants: applicants, catalogue: catalogue, bookings: bookings, payments: payments, documents: documents, applicantDocs: applicantDocs}
 	s.router = s.buildRouter()
 	return s
 }
@@ -107,8 +109,19 @@ func (s *Server) buildRouter() chi.Router {
 				}
 				if s.applicants != nil {
 					// Mount the more specific path first so it is not shadowed by
-					// the /me subrouter's catch-all.
-					r.Mount("/me/applicants", s.applicants.Routes())
+					// the /me subrouter's catch-all. Composed (not a single Mount)
+					// so the applicant-detail handler (applicants) and the document
+					// sub-routes (applicantDocs) — different packages — can share it.
+					r.Route("/me/applicants", func(ar chi.Router) {
+						ar.Get("/", s.applicants.List)
+						ar.Post("/", s.applicants.Create)
+						ar.Get("/{id}", s.applicants.Get)
+						ar.Patch("/{id}", s.applicants.Update)
+						ar.Delete("/{id}", s.applicants.Delete)
+						if s.applicantDocs != nil {
+							ar.Mount("/{id}/documents", s.applicantDocs.ApplicantRoutes())
+						}
+					})
 				}
 				if s.me != nil {
 					r.Mount("/me", s.me.Routes())
