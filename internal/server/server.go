@@ -18,6 +18,7 @@ import (
 	authhandler "github.com/itachi47/stampr-backend/internal/http/handlers/auth"
 	bookingshandler "github.com/itachi47/stampr-backend/internal/http/handlers/bookings"
 	cataloguehandler "github.com/itachi47/stampr-backend/internal/http/handlers/catalogue"
+	documentshandler "github.com/itachi47/stampr-backend/internal/http/handlers/documents"
 	mehandler "github.com/itachi47/stampr-backend/internal/http/handlers/me"
 	paymentshandler "github.com/itachi47/stampr-backend/internal/http/handlers/payments"
 	"github.com/itachi47/stampr-backend/internal/http/response"
@@ -37,14 +38,15 @@ type Server struct {
 	catalogue  *cataloguehandler.Handler
 	bookings   *bookingshandler.Handler
 	payments   *paymentshandler.Handler
+	documents  *documentshandler.Handler
 	router     chi.Router
 }
 
 // New wires the chi router with base middleware and health routes.
 //
 // Feature route groups are mounted in buildRouter as they are built.
-func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store, auth *authhandler.Handler, me *mehandler.Handler, applicants *applicantshandler.Handler, catalogue *cataloguehandler.Handler, bookings *bookingshandler.Handler, payments *paymentshandler.Handler) *Server {
-	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb, sessions: sessions, auth: auth, me: me, applicants: applicants, catalogue: catalogue, bookings: bookings, payments: payments}
+func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store, auth *authhandler.Handler, me *mehandler.Handler, applicants *applicantshandler.Handler, catalogue *cataloguehandler.Handler, bookings *bookingshandler.Handler, payments *paymentshandler.Handler, documents *documentshandler.Handler) *Server {
+	s := &Server{cfg: cfg, logger: logger, pool: pool, rdb: rdb, sessions: sessions, auth: auth, me: me, applicants: applicants, catalogue: catalogue, bookings: bookings, payments: payments, documents: documents}
 	s.router = s.buildRouter()
 	return s
 }
@@ -81,12 +83,24 @@ func (s *Server) buildRouter() chi.Router {
 		if s.payments != nil {
 			r.Mount("/webhooks/razorpay", s.payments.WebhookRoutes())
 		}
-		if s.me != nil || s.applicants != nil || s.bookings != nil || s.payments != nil {
+		if s.me != nil || s.applicants != nil || s.bookings != nil || s.payments != nil || s.documents != nil {
 			r.Group(func(r chi.Router) {
 				r.Use(session.RequireAuth(s.sessions))
 				if s.bookings != nil {
 					r.Mount("/bookings", s.bookings.BookingRoutes())
-					r.Mount("/applications", s.bookings.ApplicationRoutes())
+					// /applications is composed here (not a single Mount) because the
+					// application-detail handler (bookings) and the document
+					// sub-routes (documents) are owned by different packages.
+					r.Route("/applications", func(ar chi.Router) {
+						ar.Get("/{id}", s.bookings.GetApplication)
+						if s.documents != nil {
+							ar.Post("/{id}/documents", s.documents.Upload)
+							ar.Get("/{id}/documents", s.documents.ListForApplication)
+						}
+					})
+				}
+				if s.documents != nil {
+					r.Mount("/documents", s.documents.DocumentRoutes())
 				}
 				if s.payments != nil {
 					r.Mount("/payments", s.payments.Routes())
