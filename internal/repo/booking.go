@@ -33,4 +33,11 @@ type BookingRepo interface {
 	// GetApplication returns one application belonging to the account (via its
 	// booking), or ErrNotFound.
 	GetApplication(ctx context.Context, accountID, id uuid.UUID) (*domain.Application, error)
+	// ListStateHistory returns the application's state changes, oldest first.
+	// Empty (not ErrNotFound) when the application is not the account's.
+	ListStateHistory(ctx context.Context, accountID, id uuid.UUID) ([]domain.ApplicationStateChange, error)
+	// GetApplicationPreview returns the preview read model for one of the
+	// account's applications, or ErrNotFound. It ignores catalogue is_active
+	// and applicant soft-delete so past applications stay viewable.
+	GetApplicationPreview(ctx context.Context, accountID, id uuid.UUID) (*domain.ApplicationPreview, error)
 }

@@ -106,3 +106,28 @@ func TestGetApplicationRequiresSession(t *testing.T) {
 		t.Fatalf("status: %d", rr.Code)
 	}
 }
+
+func TestApplicationReadsRequireSession(t *testing.T) {
+	for _, path := range []string{"/status-history", "/preview"} {
+		req := httptest.NewRequest(http.MethodGet, "/"+uuid.New().String()+path, nil)
+		rr := httptest.NewRecorder()
+		applicationRouter().ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("%s status: %d", path, rr.Code)
+		}
+	}
+}
+
+func TestApplicationReadsRejectInvalidID(t *testing.T) {
+	for _, path := range []string{"/status-history", "/preview"} {
+		req := withSession(httptest.NewRequest(http.MethodGet, "/not-a-uuid"+path, nil))
+		rr := httptest.NewRecorder()
+		applicationRouter().ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("%s status: %d", path, rr.Code)
+		}
+		if code := errorCode(t, rr); code != string(apierr.CodeValidationFailed) {
+			t.Fatalf("%s code: %q", path, code)
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/itachi47/stampr-backend/internal/domain"
@@ -51,7 +52,7 @@ func (r *BookingRepo) Create(ctx context.Context, b *domain.Booking, apps []*dom
 	}
 	for _, a := range apps {
 		a.BookingID = b.ID
-		if err := insertApplication(ctx, tx, a); err != nil {
+		if err := insertApplication(ctx, tx, a, b.AccountID); err != nil {
 			return mapWriteErr(err)
 		}
 	}
@@ -87,7 +88,7 @@ func (r *BookingRepo) ReplaceDraft(ctx context.Context, b *domain.Booking, apps 
 	}
 	for _, a := range apps {
 		a.BookingID = b.ID
-		if err := insertApplication(ctx, tx, a); err != nil {
+		if err := insertApplication(ctx, tx, a, b.AccountID); err != nil {
 			return mapWriteErr(err)
 		}
 	}
@@ -170,10 +171,78 @@ func (r *BookingRepo) GetApplication(ctx context.Context, accountID, id uuid.UUI
 	return scanApplication(r.pool.QueryRow(ctx, q, id.String(), accountID.String()))
 }
 
+func (r *BookingRepo) ListStateHistory(ctx context.Context, accountID, id uuid.UUID) ([]domain.ApplicationStateChange, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT h.to_state, h.changed_at
+		FROM application_state_history h
+		JOIN applications a ON a.id = h.application_id
+		JOIN bookings b ON b.id = a.booking_id
+		WHERE h.application_id = $1::uuid AND b.account_id = $2::uuid
+		ORDER BY h.changed_at`,
+		id.String(), accountID.String(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []domain.ApplicationStateChange
+	for rows.Next() {
+		var (
+			c  domain.ApplicationStateChange
+			to string
+		)
+		if err := rows.Scan(&to, &c.ChangedAt); err != nil {
+			return nil, err
+		}
+		c.ToState = domain.ApplicationInternalStatus(to)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (r *BookingRepo) GetApplicationPreview(ctx context.Context, accountID, id uuid.UUID) (*domain.ApplicationPreview, error) {
+	var (
+		p     domain.ApplicationPreview
+		idStr string
+	)
+	err := r.pool.QueryRow(ctx, `
+		SELECT a.id::text, a.user_facing_status, d.display_name, vt.display_name, a.processing_speed,
+			b.validity_label, b.entry_type, a.service_fee_paise, a.embassy_fee_paise,
+			ap.first_name, ap.middle_name, ap.last_name, ap.date_of_birth, ap.gender, ap.nationality,
+			ap.passport_number_last4, ap.passport_expiry_date, ap.passport_issuing_country,
+			ap.email::text, ap.phone
+		FROM applications a
+		JOIN bookings b ON b.id = a.booking_id
+		JOIN applicants ap ON ap.id = a.applicant_id
+		JOIN destinations d ON d.country_code = a.destination_country_code
+		JOIN visa_types vt ON vt.id = a.visa_type_id
+		WHERE a.id = $1::uuid AND b.account_id = $2::uuid`,
+		id.String(), accountID.String(),
+	).Scan(
+		&idStr, &p.UserFacingStatus, &p.DestinationName, &p.VisaTypeName, &p.ProcessingSpeed,
+		&p.ValidityLabel, &p.EntryType, &p.ServiceFeePaise, &p.EmbassyFeePaise,
+		&p.FirstName, &p.MiddleName, &p.LastName, &p.DateOfBirth, &p.Gender, &p.Nationality,
+		&p.PassportNumberLast4, &p.PassportExpiryDate, &p.PassportIssuingCountry,
+		&p.Email, &p.Phone,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, repo.ErrNotFound
+		}
+		return nil, err
+	}
+	if p.ApplicationID, err = uuid.Parse(idStr); err != nil {
+		return nil, fmt.Errorf("parse application id: %w", err)
+	}
+	return &p, nil
+}
+
 // --- insert helpers (operate on any pgx querier: pool or tx) ---
 
 type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
 func insertBooking(ctx context.Context, q querier, b *domain.Booking) error {
@@ -200,7 +269,9 @@ func insertBooking(ctx context.Context, q querier, b *domain.Booking) error {
 	return nil
 }
 
-func insertApplication(ctx context.Context, q querier, a *domain.Application) error {
+// insertApplication inserts a and logs its initial state to
+// application_state_history, attributed to the creating account.
+func insertApplication(ctx context.Context, q querier, a *domain.Application, accountID uuid.UUID) error {
 	const sql = `
 		INSERT INTO applications (
 			booking_id, applicant_id, service_fee_paise, embassy_fee_paise,
@@ -224,7 +295,12 @@ func insertApplication(ctx context.Context, q querier, a *domain.Application) er
 		return fmt.Errorf("parse application id: %w", err)
 	}
 	a.ID = id
-	return nil
+	_, err = q.Exec(ctx, `
+		INSERT INTO application_state_history (application_id, to_state, changed_by_account_id)
+		VALUES ($1::uuid, $2::application_internal_status, $3::uuid)`,
+		a.ID.String(), string(a.InternalStatus), accountID.String(),
+	)
+	return err
 }
 
 // entryArg renders a nullable entry_type for a query parameter.

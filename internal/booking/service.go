@@ -105,6 +105,49 @@ func (s *Service) GetApplication(ctx context.Context, accountID, id uuid.UUID) (
 	return a, nil
 }
 
+// StatusChange is one user-visible status change of an application.
+type StatusChange struct {
+	Status    domain.ApplicationUserFacingStatus
+	ChangedAt time.Time
+}
+
+// StatusHistory returns the user-visible status timeline of one of the
+// account's applications (spec §5.6). Internal states are mapped to their
+// user-facing status and consecutive repeats collapsed, so internal-only moves
+// (e.g. draft → payment_pending → draft) never surface.
+func (s *Service) StatusHistory(ctx context.Context, accountID, id uuid.UUID) ([]StatusChange, error) {
+	if _, err := s.GetApplication(ctx, accountID, id); err != nil {
+		return nil, err
+	}
+	rows, err := s.bookings.ListStateHistory(ctx, accountID, id)
+	if err != nil {
+		return nil, err
+	}
+	return collapseHistory(rows), nil
+}
+
+func collapseHistory(rows []domain.ApplicationStateChange) []StatusChange {
+	out := []StatusChange{}
+	for _, r := range rows {
+		st := state.UserFacing(r.ToState)
+		if len(out) > 0 && out[len(out)-1].Status == st {
+			continue
+		}
+		out = append(out, StatusChange{Status: st, ChangedAt: r.ChangedAt})
+	}
+	return out
+}
+
+// Preview returns the data for the filled-form preview of one of the
+// account's applications.
+func (s *Service) Preview(ctx context.Context, accountID, id uuid.UUID) (*domain.ApplicationPreview, error) {
+	p, err := s.bookings.GetApplicationPreview(ctx, accountID, id)
+	if err != nil {
+		return nil, mapNotFound(err)
+	}
+	return p, nil
+}
+
 // UpdateInput is a partial patch to a draft booking. Any change re-prices the
 // whole booking. A nil ApplicantIDs keeps the current applicant set.
 type UpdateInput struct {

@@ -1,6 +1,6 @@
 # Stampr Backend — Technical Design & Engineering Reference
 
-**Status**: Living document · **Owner**: Backend engineering · **Last updated**: 2026-06-20
+**Status**: Living document · **Owner**: Backend engineering · **Last updated**: 2026-10-15
 
 This is the **main working document** for building the Stampr backend (the Visa Application Portal). It describes how the system is designed, the full API surface, the conventions every change follows, and the current state of the code. It is updated on **every** change that affects design, schema, API, state machines, jobs, integrations, or security posture.
 
@@ -136,20 +136,36 @@ tests/{integration,e2e}/
 
 ### 2.4 Current layout (as built)
 
-The app has been deliberately **reset to a minimal bootable foundation** (ST-001). Domain models, repository interfaces, Postgres stubs, and the worker were removed; they are reintroduced one slice at a time. What exists today:
+One binary today (`cmd/api`). The worker returns with the first async job (D5). Every external integration ships **fake-first** behind an interface. `internal/wiring` picks the fake or the real adapter from config.
 
 ```
-cmd/api/main.go              # config → logger → db → redis → server.Run; graceful shutdown
+cmd/api/main.go                 # config → logger → db → redis → wiring → server.Run; graceful shutdown
 internal/
-  config/config.go           # env loader (+ .env), fail-fast; core + conn-tuning + LOG_LEVEL
-  observability/logger.go    # JSON slog logger (service/env/release, level)
-  observability/middleware.go# request-logging middleware + request-scoped logger in context
-  db/db.go                   # pgxpool connect (pool tuning, bounded ping)
-  cache/cache.go             # go-redis client (timeouts, bounded ping)
-  server/server.go           # chi router; RequestID/RealIP/RequestLogger/Recoverer; /healthz + /readyz
+  config/                       # env loader (+ .env), fail-fast
+  observability/                # JSON slog logger + request-logging middleware
+  db/{db.go,migrations/}        # pgxpool + golang-migrate files (000001–000015)
+  cache/                        # go-redis client
+  server/server.go              # chi router; composes every route group under /api/v1
+  wiring/                       # builds repos/services/handlers; adapter selection (fake vs real)
+  domain/                       # entities + enums (account, applicant, catalogue, booking, application, payment, documents)
+  repo/ + repo/postgres/        # storage interfaces + hand-written pgx implementations
+  state/                        # booking + application FSMs (CanTransition) + internal→user-facing map
+  auth/{signup,otp,login,session,password,passwordreset,passwordchange}/
+  profile/                      # PATCH /me + verify-before-switch email change
+  applicant/  applicantdoc/     # applicants CRUD; identity-document upload/scan
+  catalogue/                    # destinations, visa types, pricing, quote engine
+  booking/                      # draft booking lifecycle; application reads (detail, status history, preview)
+  payment/{fake,razorpay}/      # gateway seam; Razorpay signature/HMAC verify (live order creation pending)
+  document/                     # application-document upload/scan
+  storage/fake  scan/fake       # S3 / ClamAV seams (fake only so far)
+  sms/{fake,msg91}  email/fake  # notification adapters; notify/template holds the message catalog
+  fieldcrypt/                   # AES-256-GCM field encryption + blind index (KMS stand-in, D3)
+  ratelimit/                    # Redis counters (login throttling)
+  consent/                      # consent catalog (versioned text snapshots)
+  http/{apierr,response,validate,handlers/*}
 ```
 
-The first domain slice has begun: the `accounts` data layer (`internal/domain/account.go`, the `AccountRepo` interface in `internal/repo`, and a pgx implementation in `internal/repo/postgres`) plus its migrations. Jobs, adapters, HTTP handlers, and other tables don't exist yet. Work is tracked in Linear (project *stmapr-backend*). The package layout grows toward the target in [§2.3](#23-target-package-layout-spec-111) as features land.
+Work is tracked in Linear (project *stmapr-backend*). The layout grows toward [§2.3](#23-target-package-layout-spec-111) as features land.
 
 ### 2.5 Request lifecycle (HTTP)
 
@@ -239,7 +255,7 @@ These columns are encrypted by the **application** before INSERT and decrypted o
 
 `applicants.passport_number_enc`, `applicants.passport_mrz_data_enc`, `applicants.aadhaar_number_enc` (optional slot), `applicants.pan_number_enc` (optional slot), `staff_users.totp_secret_enc`, and `notifications.payload` when it contains decrypted PII. `otp_codes.code_hash` is **bcrypt-hashed**, not encrypted.
 
-Target scheme: AWS Encryption SDK envelope encryption, KMS-managed CMK, per-field data keys, version-byte-prefixed base64 blob. Names/email/phone/DOB/address are **not** field-encrypted (RDS-level encryption suffices). See divergence in [§14](#14-current-status--divergences-to-reconcile): current config carries a raw `ENCRYPTION_KEY` (hex AES-256) rather than KMS — acceptable for local/dev, must move to KMS before prod.
+Target scheme: AWS Encryption SDK envelope encryption, KMS-managed CMK, per-field data keys, version-byte-prefixed base64 blob. Names/email/phone/DOB/address are **not** field-encrypted (RDS-level encryption suffices). See divergence D3 in [§14](#14-current-status--divergences-to-reconcile). Today `internal/fieldcrypt` does local AES-256-GCM keyed by `FIELD_ENCRYPTION_KEY`, plus an HMAC blind index keyed by `BLIND_INDEX_KEY` for passport uniqueness. That's fine for dev, but it must move to KMS before prod.
 
 ### 4.4 Roles, triggers, migrations
 
@@ -247,7 +263,7 @@ Target scheme: AWS Encryption SDK envelope encryption, KMS-managed CMK, per-fiel
 - **Triggers**: `updated_at` maintenance; worker-assignment country validation; (optional v2) DB-level state-transition validation.
 - **Migrations**: `golang-migrate`, files `internal/db/migrations/NNNNN_*.up.sql` / `.down.sql`. One logical change per migration. Up migrations must be safe on a live DB (add nullable → backfill → constrain). Down migrations written but **not auto-run in prod** — forward-fix is the rollback strategy. See [§12.4](#124-database-migrations).
 
-> **Status**: migration tooling (golang-migrate) is wired via Makefile targets (`migrate-up`/`-down`/`-create`/`-version`/`-force`). Migrations: `000001` bootstrap (citext + pgcrypto + `set_updated_at`), `000002` account enums, `000003` `accounts` table (checks, indexes, updated_at trigger). `deploy/sql/roles.sql` provisions `app_role`/`migration_role`. Further tables/enums/triggers land with their features. The Makefile auto-includes `.env`; migrations use `MIGRATE_DATABASE_URL` (→ `migration_role`) if set, else `DATABASE_URL`. Repos are hand-written pgx for now; sqlc adoption is a planned fast-follow.
+> **Status**: migration tooling (golang-migrate) is wired via Makefile targets (`migrate-up`/`-down`/`-create`/`-version`/`-force`). Migrations `000001`–`000015`: bootstrap, accounts, consents, `otp_codes`, password-reset and email-verification tokens, `applicants`, catalogue (+ seed), `bookings` + `applications`, `payments` + `webhook_events`, `application_documents`, `applicant_documents`, `application_state_history`. `deploy/sql/roles.sql` provisions `app_role`/`migration_role`. The Makefile auto-includes `.env`; migrations use `MIGRATE_DATABASE_URL` (→ `migration_role`) if set, else `DATABASE_URL`. Repos are hand-written pgx for now; sqlc adoption is a planned fast-follow.
 
 ---
 
@@ -588,30 +604,45 @@ The launch-level definition of done is the **pre-launch checklist** in [spec 11.
 
 ## 14. Current status & divergences to reconcile
 
-**Build stage**: accounts + consents data layers done; HTTP foundation done (ST-36); OTP + SMS adapter done (ST-38); user sessions + password hashing done (ST-40); **signup + verify-otp HTTP routes done (ST-41)**; login/logout next (ST-42).
+**Build stage** (2026-10-15): the user-side flow works end to end against fakes. A user can sign up, log in, add applicants with identity documents, browse the catalogue, book, pay, upload application documents, and track the application through status history and the preview. Next up: the worker plus notifications, then the admin queue and transitions.
 
 ### What exists
 
-`cmd/api` · `internal/{config,observability,db,cache,server,wiring,consent}` · `internal/http/{apierr,response,validate,handlers}` · `internal/http/handlers/auth` · `internal/notify/template` · `internal/sms/{fake,msg91}` + `sms.Provider` · `internal/auth/{otp,password,session,signup}` · `internal/db/migrations/` (`000001`–`000005`) · `internal/domain` · `internal/repo` + `internal/repo/postgres` · `deploy/sql/roles.sql` · `Makefile`, `.env.example`, `docs/api/openapi.yaml`. Live routes: `/healthz`, `/readyz`, `POST /api/v1/auth/signup`, `POST /api/v1/auth/verify-otp`.
+Live routes (all under `/api/v1` except the probes):
+
+| Area | Routes |
+|------|--------|
+| Ops | `GET /healthz`, `GET /readyz` |
+| Auth | `POST /auth/{signup,verify-otp,login,logout}`, `POST /auth/password/reset/{request,confirm}`, `POST /auth/password/change` |
+| Me | `GET /me`, `PATCH /me`, `POST /me/email/verify` |
+| Applicants | `GET/POST /me/applicants`, `GET/PATCH/DELETE /me/applicants/:id`, `GET/POST /me/applicants/:id/documents`, `GET/DELETE …/documents/:doc_id`, `GET …/documents/:doc_id/download-url` |
+| Catalogue (public) | `GET /destinations`, `GET /destinations/suggest`, `GET /destinations/:cc`, `GET /destinations/:cc/visa-types/:code`, `POST …/quote` |
+| Bookings | `GET/POST /bookings`, `GET/PATCH/DELETE /bookings/:id`, `GET /bookings/:id/applications` |
+| Applications | `GET /applications/:id`, `GET /applications/:id/status-history`, `GET /applications/:id/preview`, `GET/POST /applications/:id/documents` |
+| Documents | `GET/DELETE /documents/:id`, `GET /documents/:id/download-url` |
+| Payments | `POST /payments/orders` (Idempotency-Key), `POST /payments/verify`, `POST /webhooks/razorpay` |
+
+**Not built yet (v1 scope)**: `/me/consents`, data export, erasure, notifications, content, grievance, the whole admin API, `cmd/worker` and every async job, and the real S3/ClamAV/Textract/SES adapters. Live Razorpay `CreateOrder` is also still a stub, so payments only work against the fake gateway today.
 
 ### Known divergences (spec ↔ code) to reconcile as work proceeds
 
 | # | Area | Spec / target | Current code | Status / action |
 |---|------|---------------|--------------|-----------------|
-| D1 | Go version | "1.22+" (spec) | `go 1.25.0` (go.mod) | Open — update spec text to match 1.25 (one source of truth) |
-| D2 | Config source | env → Secrets Manager → defaults; IAM-loaded secrets | env-only loader (trimmed to ENV/PORT/DB/REDIS) | Open — add Secrets Manager loader before prod; keep env override for local |
-| D3 | Field encryption | AWS Encryption SDK + KMS envelope | not present (raw `ENCRYPTION_KEY` removed in reset) | Deferred — introduce `internal/crypto` over KMS with the applicants slice |
-| D4 | Health endpoints | `/healthz` + `/readyz` (+`/metrics`) | `/healthz` + `/readyz` implemented | **Resolved** (metrics endpoint still pending) |
-| D5 | Worker / queues | worker binary, 4 queues incl. `notifications` | worker removed | Deferred — reintroduce in ST-006 with 4-queue topology per §7.1 |
-| D6 | Package layout | `internal/http/{handlers,middleware,admin}`, domain service packages | `internal/http/{apierr,response,validate,handlers/auth}` + auth service packages | Partial — auth signup/verify-otp done (ST-41); `/me` and admin pending |
-| D7 | Logger | JSON `slog` singleton + scrubbing + standard fields | `internal/observability` JSON logger (service/env/release, `LOG_LEVEL`) + `RequestLogger` middleware + request-scoped logger | Partial — logger, standard fields, and request logging done (ST-33); **sensitive-field scrubbing** still pending |
-| D8 | Migrations / sqlc | golang-migrate files + sqlc queries | golang-migrate wired (Makefile) + migrations `000001`–`000003`; repos hand-written pgx | Partial — migrations + accounts repo done; **sqlc adoption** is a planned fast-follow |
-| D10 | UUID PK generation | spec 03: `uuid_generate_v7()` via `pg_uuidv7` | `gen_random_uuid()` (built-in v4) on `accounts` | Deferred — `pg_uuidv7` unavailable on stock postgres:16 / RDS; revisit UUIDv7 on PG18 or with a vetted function |
-| D9 | Auth secret | session signing keys (`session-keys`) | `SESSION_SECRET` (HMAC cookie signing; dev default when `ENV=development`) | **Resolved** (ST-40; Secrets Manager loader still pending per D2) |
+| D1 | Go version | "1.22+" (spec) | `go 1.25.0` (go.mod) | Open. Update spec text to 1.25 |
+| D2 | Config source | env → Secrets Manager → defaults | env-only loader | Open. Add Secrets Manager loader before prod |
+| D3 | Field encryption | AWS Encryption SDK + KMS envelope | `internal/fieldcrypt` AES-256-GCM + HMAC blind index from env keys; version-byte prefixed | Partial. Swap in a KMS cipher behind the same interface before prod |
+| D4 | Health endpoints | `/healthz` + `/readyz` (+`/metrics`) | `/healthz` + `/readyz` | **Resolved** (`/metrics` pending) |
+| D5 | Worker / queues | worker binary, 4 queues incl. `notifications` | no worker; document scan runs inline in the request (fake scanner) | Deferred. Reintroduce with the first async job; move scan off the request path then |
+| D6 | Package layout | spec 11.1 domain packages | see [§2.4](#24-current-layout-as-built) | Partial. Admin and jobs packages pending |
+| D7 | Logger | JSON `slog` + scrubbing + standard fields | logger + request logging done | Partial. **Sensitive-field scrubbing** pending |
+| D8 | Queries | sqlc | hand-written pgx behind `internal/repo` interfaces | Open. The repo interface is the seam; sqlc stays optional |
+| D9 | Auth secret | session signing keys | `SESSION_SECRET` HMAC cookie | **Resolved** (Secrets Manager per D2) |
+| D10 | UUID PK generation | `uuid_generate_v7()` | `gen_random_uuid()` everywhere | Deferred. Revisit on PG18 |
+| D11 | Webhook path | `/api/v1/payments/webhooks/razorpay` (§6.2) | `/api/v1/webhooks/razorpay` | Open. Pick one before configuring the Razorpay dashboard |
+| D12 | `application_state_history` | FK on `changed_by_staff_user_id`; optional DB transition trigger | no FK (no `staff_users` yet); no trigger | Deferred. Add the FK with the admin program |
+| D13 | Booking cancel | cancelling a booking ends its applications | `DELETE /bookings/:id` only updates the booking; its applications stay `draft`/`payment_pending`, and the active-application unique index then blocks rebooking that applicant | **Bug, open.** Cancel the applications in the same transaction (needs a `draft → cancelled` FSM edge) |
 
 These are **not** blockers; they are the reconciliation backlog. The rule stands: code and docs converge in the same PR.
-
-> **go.mod note**: direct deps are now `chi`, `pgx/v5`, `go-redis` only (uuid/asynq removed with the domain/worker). go.sum still holds pruned entries — run `go mod tidy` to finalise it.
 
 ---
 
@@ -630,6 +661,16 @@ Full register in [spec 12](./spec/12-open-items-and-roadmap.md). Highlights:
 
 | Date | Author | Change |
 |------|--------|--------|
+| 2026-10-15 | — | **Applications read API (Linear ST-81).** Migration `000015` adds `application_state_history` (spec 03; backfilled one row per existing application). Every status writer logs to it in the same transaction: booking create/replace (account actor) and payment order/capture/fail via `moveApplications` (system actor). New `GET /applications/:id/status-history` maps rows through `state.UserFacing` and collapses repeats. New `GET /applications/:id/preview` renders `html/template` from one account-scoped join that ignores catalogue `is_active` and applicant soft-delete, with `Cache-Control: no-store` and passport last 4 only. Fixed the fake gateway reusing order ids, which blocked payment retries. Doc refreshed: §2.4, §4.3, §4.4, §14 (D11–D13 added). |
+| 2026-07-07 | — | **Applicant documents (Linear ST-75).** Migration `000014` (`applicant_documents`). Identity-document upload under `/me/applicants/:id/documents` (nested multipart), inline fake scan, passport pre-check and cleanup, per-account passport uniqueness. OCR deferred. |
+| 2026-07-07 | — | **Application documents (Linear ST-68).** Migration `000013` (`application_documents`). `internal/storage` and `internal/scan` seams (fake impls), config, apierr 413/415. Upload/list under `/applications/:id/documents`, `/documents/:id` + signed download URL; repo scopes through application → booking → account. |
+| 2026-07-06 | — | **Payments (Linear ST-61).** Migration `000012` (`payments`, `webhook_events`). Gateway seam with a fake plus Razorpay signature/HMAC verification (live order creation is a stub). `POST /payments/orders` (Idempotency-Key), `POST /payments/verify`, raw-body `POST /webhooks/razorpay` with event-id dedup. Capture/fail run as transactions moving the booking and its applications together. |
+| 2026-07-06 | — | **Bookings (Linear ST-54).** Migration `000011` (`bookings`, `applications`, 20-state + user-facing enums). `internal/state` booking + application FSMs. Draft booking lifecycle with fees locked from the quote engine; `GET /applications/:id`. |
+| 2026-07-01 | — | **Catalogue (Linear ST-47).** Migrations `000009` (destinations, visa types, pricing) + `000010` seed. Public browse/suggest/detail and `POST …/quote`. |
+| 2026-07-01 | — | **Applicants CRUD (Linear ST-46).** Migration `000008`. `/me/applicants` with the passport number field-encrypted (`internal/fieldcrypt`) and a blind index. |
+| 2026-06-28 | — | **Profile (Linear ST-45).** `PATCH /me` and an email change that only switches after the new address is verified (migration `000007`). |
+| 2026-06-25 | — | **Password reset (ST-44) + login rate limit (AUD-43).** Migration `000006`; reset request/confirm via a fake email adapter (SES deferred). Redis login throttling, 5 failures per 15 min per email+IP. |
+| 2026-06-23 | — | **Login, logout, GET /me (Linear ST-43)** and **Postman auto-sync from OpenAPI with example data (ST-42)**. |
 | 2026-06-20 | — | **Auth signup + verify-otp (Linear ST-41).** Added `internal/auth/signup` service (account + consent creation, OTP issue, phone verification). Added `internal/consent` catalog (v1.0 text snapshots). Added `internal/http/handlers/auth` with `POST /api/v1/auth/signup` and `POST /api/v1/auth/verify-otp` (signup auto-login via `session.Create`). Wired via `internal/wiring/auth.go`. Added `e164` struct validation tag. OpenAPI updated. OTP lockout now returns `conflict`. |
 | 2026-06-20 | — | **User sessions + password hashing (Linear ST-40).** Added `internal/auth/session` — Redis-backed store (`session:user:{id}`, `session:user:account:{accountID}`), HMAC-signed `user_session` cookie (HTTPOnly, Secure outside dev, SameSite=Lax, 30-day sliding TTL), `Load`/`RequireAuth` middleware, `DeleteAllForAccount`. Added `internal/auth/password` (bcrypt cost 12, v1 validation rules). Config: `SESSION_SECRET`, `SESSION_TTL`, `SESSION_COOKIE_*`, `SESSION_SECURE`. Wired via `internal/wiring/session.go`; `/api/v1` mounts `session.Load`. Unit tests (miniredis). Resolves D9 implementation. |
 | 2026-06-20 | — | **Centralized message templates.** Added `internal/notify/template` — logical `Key` constants, in-repo SMS catalog (spec §7.3), `Registry` with preview rendering and `MSG91_FLOW_*` env overrides. `sms.Provider` now takes `template.Key`; fake logs rendered DLT preview text; msg91 resolves flow ids from registry. OTP service maps purpose → template key. |

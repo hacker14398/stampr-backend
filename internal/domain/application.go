@@ -84,3 +84,37 @@ type Application struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
+
+// ApplicationStateChange is one row of application_state_history, trimmed to
+// what readers need.
+type ApplicationStateChange struct {
+	ToState   ApplicationInternalStatus
+	ChangedAt time.Time
+}
+
+// ApplicationPreview is the read model behind the filled-form preview: an
+// application joined with its applicant, booking options, and catalogue names.
+// Enum-valued fields are plain strings because it is display-only.
+type ApplicationPreview struct {
+	ApplicationID    uuid.UUID
+	UserFacingStatus string
+	DestinationName  string
+	VisaTypeName     string
+	ProcessingSpeed  string
+	ValidityLabel    *string
+	EntryType        *string
+	ServiceFeePaise  int64
+	EmbassyFeePaise  int64
+
+	FirstName              string
+	MiddleName             *string
+	LastName               string
+	DateOfBirth            time.Time
+	Gender                 string
+	Nationality            string
+	PassportNumberLast4    *string
+	PassportExpiryDate     *time.Time
+	PassportIssuingCountry *string
+	Email                  *string
+	Phone                  *string
+}
