@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/google/uuid"
+
 	"github.com/itachi47/stampr-backend/internal/payment"
 	"github.com/itachi47/stampr-backend/internal/payment/razorpay"
 )
@@ -47,7 +49,9 @@ func (g *Gateway) CreateOrder(ctx context.Context, in payment.OrderRequest) (pay
 		return payment.OrderResult{}, err
 	}
 	res := payment.OrderResult{
-		OrderID:     "order_fake_" + strings.ReplaceAll(in.Receipt, "-", ""),
+		// Unique per call like Razorpay, so a retry after a failed payment
+		// gets a new order instead of colliding on razorpay_order_id.
+		OrderID:     "order_fake_" + strings.ReplaceAll(uuid.NewString(), "-", ""),
 		AmountPaise: in.AmountPaise,
 		Currency:    in.Currency,
 	}
