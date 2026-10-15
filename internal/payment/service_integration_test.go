@@ -351,3 +351,85 @@ func TestOrderOnNonDraftBookingConflicts(t *testing.T) {
 		t.Fatalf("order on non-draft = %v, want conflict", err)
 	}
 }
+
+// TestStatusHistoryAcrossPayment drives order → failed payment → retry →
+// capture. The raw log keeps every internal move, while the user-facing
+// timeline collapses the failed attempt away.
+func TestStatusHistoryAcrossPayment(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	vtID := seedCatalogue(t, ctx, pool)
+	svc, _ := newPaymentService(pool)
+	bsvc := newBookingService(pool)
+
+	acc, bk := makeDraftBooking(t, ctx, pool, vtID)
+	webhook := func(body []byte) {
+		t.Helper()
+		eventID := "evt-hist-" + uuid.NewString()
+		t.Cleanup(func() { deleteWebhookEvent(context.Background(), pool, eventID) })
+		if err := svc.HandleWebhook(ctx, body, paymentfake.SignWebhook(body), eventID); err != nil {
+			t.Fatalf("webhook: %v", err)
+		}
+	}
+
+	order, err := svc.CreateOrder(ctx, acc.ID, bk.ID, "idem-hist-1-"+uuid.NewString())
+	if err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+	webhook(failedWebhook(order.RazorpayOrderID))
+	order, err = svc.CreateOrder(ctx, acc.ID, bk.ID, "idem-hist-2-"+uuid.NewString())
+	if err != nil {
+		t.Fatalf("retry order: %v", err)
+	}
+	webhook(capturedWebhook(order.RazorpayOrderID))
+
+	apps, err := bsvc.ListApplications(ctx, acc.ID, bk.ID)
+	if err != nil || len(apps) != 1 {
+		t.Fatalf("list applications: %v (%d)", err, len(apps))
+	}
+	appID := apps[0].ID
+
+	rows, err := pool.Query(ctx, `
+		SELECT coalesce(from_state::text, ''), to_state::text, changed_by_system, changed_by_account_id IS NOT NULL
+		FROM application_state_history WHERE application_id = $1::uuid ORDER BY changed_at`, appID.String())
+	if err != nil {
+		t.Fatalf("query history: %v", err)
+	}
+	var got []string
+	for rows.Next() {
+		var from, to string
+		var system, byAccount bool
+		if err := rows.Scan(&from, &to, &system, &byAccount); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		actor := "system"
+		if byAccount {
+			actor = "account"
+		}
+		got = append(got, fmt.Sprintf("%s>%s/%s", from, to, actor))
+	}
+	rows.Close()
+	want := []string{
+		">draft/account",
+		"draft>payment_pending/system",
+		"payment_pending>draft/system",
+		"draft>payment_pending/system",
+		"payment_pending>payment_completed/system",
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("raw history =\n%v\nwant\n%v", got, want)
+	}
+
+	timeline, err := bsvc.StatusHistory(ctx, acc.ID, appID)
+	if err != nil {
+		t.Fatalf("status history: %v", err)
+	}
+	if len(timeline) != 2 || timeline[0].Status != domain.AppUserStatusDraft || timeline[1].Status != domain.AppUserStatusSubmitted {
+		t.Fatalf("timeline = %+v, want [draft submitted]", timeline)
+	}
+
+	other := makeAccount(t, ctx, pool)
+	if _, err := bsvc.StatusHistory(ctx, other.ID, appID); !apierr.Is(err, apierr.CodeNotFound) {
+		t.Fatalf("non-owner StatusHistory = %v, want not_found", err)
+	}
+}

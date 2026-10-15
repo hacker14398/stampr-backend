@@ -253,3 +253,44 @@ func TestOwnershipScoping(t *testing.T) {
 		t.Fatalf("non-owner GetApplication = %v, want not_found", err)
 	}
 }
+
+// TestPreviewSurvivesCatalogueDeactivation checks the preview read model is
+// account-scoped and still renders after the destination is deactivated.
+func TestPreviewSurvivesCatalogueDeactivation(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	vtID := seedCatalogue(t, ctx, pool)
+	svc := newService(pool)
+
+	acc := makeAccount(t, ctx, pool)
+	ap := makeApplicant(t, ctx, pool, acc.ID, adultDOB)
+	res, err := svc.Create(ctx, acc.ID, booking.CreateInput{
+		DestinationCountryCode: "ZZB",
+		VisaTypeID:             vtID,
+		ProcessingSpeed:        domain.ProcessingSpeedNormal,
+		ApplicantIDs:           []uuid.UUID{ap.ID},
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	app := res.Applications[0]
+
+	if _, err := pool.Exec(ctx, `UPDATE destinations SET is_active = false WHERE country_code = 'ZZB'`); err != nil {
+		t.Fatalf("deactivate: %v", err)
+	}
+
+	p, err := svc.Preview(ctx, acc.ID, app.ID)
+	if err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+	if p.ApplicationID != app.ID || p.FirstName != "Test" || p.LastName != "Applicant" ||
+		p.ServiceFeePaise != app.ServiceFeePaise || p.EmbassyFeePaise != app.EmbassyFeePaise ||
+		p.DestinationName == "" || p.VisaTypeName == "" || p.UserFacingStatus != "draft" {
+		t.Fatalf("preview = %+v", p)
+	}
+
+	other := makeAccount(t, ctx, pool)
+	if _, err := svc.Preview(ctx, other.ID, app.ID); !apierr.Is(err, apierr.CodeNotFound) {
+		t.Fatalf("non-owner Preview = %v, want not_found", err)
+	}
+}
