@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/itachi47/stampr-backend/internal/domain"
@@ -51,7 +52,7 @@ func (r *BookingRepo) Create(ctx context.Context, b *domain.Booking, apps []*dom
 	}
 	for _, a := range apps {
 		a.BookingID = b.ID
-		if err := insertApplication(ctx, tx, a); err != nil {
+		if err := insertApplication(ctx, tx, a, b.AccountID); err != nil {
 			return mapWriteErr(err)
 		}
 	}
@@ -87,7 +88,7 @@ func (r *BookingRepo) ReplaceDraft(ctx context.Context, b *domain.Booking, apps 
 	}
 	for _, a := range apps {
 		a.BookingID = b.ID
-		if err := insertApplication(ctx, tx, a); err != nil {
+		if err := insertApplication(ctx, tx, a, b.AccountID); err != nil {
 			return mapWriteErr(err)
 		}
 	}
@@ -174,6 +175,7 @@ func (r *BookingRepo) GetApplication(ctx context.Context, accountID, id uuid.UUI
 
 type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
 func insertBooking(ctx context.Context, q querier, b *domain.Booking) error {
@@ -200,7 +202,9 @@ func insertBooking(ctx context.Context, q querier, b *domain.Booking) error {
 	return nil
 }
 
-func insertApplication(ctx context.Context, q querier, a *domain.Application) error {
+// insertApplication inserts a and logs its initial state to
+// application_state_history, attributed to the creating account.
+func insertApplication(ctx context.Context, q querier, a *domain.Application, accountID uuid.UUID) error {
 	const sql = `
 		INSERT INTO applications (
 			booking_id, applicant_id, service_fee_paise, embassy_fee_paise,
@@ -224,7 +228,12 @@ func insertApplication(ctx context.Context, q querier, a *domain.Application) er
 		return fmt.Errorf("parse application id: %w", err)
 	}
 	a.ID = id
-	return nil
+	_, err = q.Exec(ctx, `
+		INSERT INTO application_state_history (application_id, to_state, changed_by_account_id)
+		VALUES ($1::uuid, $2::application_internal_status, $3::uuid)`,
+		a.ID.String(), string(a.InternalStatus), accountID.String(),
+	)
+	return err
 }
 
 // entryArg renders a nullable entry_type for a query parameter.

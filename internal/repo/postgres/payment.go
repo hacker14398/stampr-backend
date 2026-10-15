@@ -11,6 +11,7 @@ import (
 
 	"github.com/itachi47/stampr-backend/internal/domain"
 	"github.com/itachi47/stampr-backend/internal/repo"
+	"github.com/itachi47/stampr-backend/internal/state"
 )
 
 // PaymentRepo is a Postgres-backed repo.PaymentRepo. Capture and failure are
@@ -89,14 +90,7 @@ func (r *PaymentRepo) CreateOrder(ctx context.Context, p *domain.Payment) error 
 
 	// Documents are deferred, so applications go straight from draft to
 	// payment_pending (user-facing stays draft until capture; spec §4.1, §4.2).
-	if _, err := tx.Exec(ctx, `
-		UPDATE applications SET
-			internal_status = 'payment_pending'::application_internal_status,
-			user_facing_status = 'draft'::application_user_facing_status
-		WHERE booking_id = $1::uuid
-		  AND internal_status = 'draft'::application_internal_status`,
-		p.BookingID.String(),
-	); err != nil {
+	if err := moveApplications(ctx, tx, p.BookingID.String(), domain.AppStatusDraft, domain.AppStatusPaymentPending); err != nil {
 		return err
 	}
 
@@ -159,14 +153,7 @@ func (r *PaymentRepo) MarkCaptured(ctx context.Context, orderID, paymentID, sign
 	}
 
 	// All the booking's pending applications → payment_completed (spec §4.6).
-	if _, err := tx.Exec(ctx, `
-		UPDATE applications SET
-			internal_status = 'payment_completed'::application_internal_status,
-			user_facing_status = 'submitted'::application_user_facing_status
-		WHERE booking_id = $1::uuid
-		  AND internal_status = 'payment_pending'::application_internal_status`,
-		bookingID,
-	); err != nil {
+	if err := moveApplications(ctx, tx, bookingID, domain.AppStatusPaymentPending, domain.AppStatusPaymentCompleted); err != nil {
 		return err
 	}
 
@@ -205,14 +192,7 @@ func (r *PaymentRepo) MarkFailed(ctx context.Context, orderID, reason string) er
 		return err
 	}
 
-	if _, err := tx.Exec(ctx, `
-		UPDATE applications SET
-			internal_status = 'draft'::application_internal_status,
-			user_facing_status = 'draft'::application_user_facing_status
-		WHERE booking_id = $1::uuid
-		  AND internal_status = 'payment_pending'::application_internal_status`,
-		bookingID,
-	); err != nil {
+	if err := moveApplications(ctx, tx, bookingID, domain.AppStatusPaymentPending, domain.AppStatusDraft); err != nil {
 		return err
 	}
 
@@ -278,6 +258,26 @@ func lockPaymentByOrder(ctx context.Context, tx pgx.Tx, orderID string) (booking
 }
 
 // nullIfEmpty renders an empty string as SQL NULL, else the string.
+// moveApplications moves the booking's applications in state from to state to
+// (system actor), writing user_facing_status alongside and logging one
+// application_state_history row per application moved.
+func moveApplications(ctx context.Context, tx pgx.Tx, bookingID string, from, to domain.ApplicationInternalStatus) error {
+	_, err := tx.Exec(ctx, `
+		WITH moved AS (
+			UPDATE applications SET
+				internal_status = $3::application_internal_status,
+				user_facing_status = $4::application_user_facing_status
+			WHERE booking_id = $1::uuid
+			  AND internal_status = $2::application_internal_status
+			RETURNING id
+		)
+		INSERT INTO application_state_history (application_id, from_state, to_state, changed_by_system)
+		SELECT id, $2::application_internal_status, $3::application_internal_status, true FROM moved`,
+		bookingID, string(from), string(to), string(state.UserFacing(to)),
+	)
+	return err
+}
+
 func nullIfEmpty(s string) any {
 	if s == "" {
 		return nil
