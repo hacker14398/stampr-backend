@@ -1036,6 +1036,90 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /api/v1/applications/{id}/status-history:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Bookings]
+      operationId: getApplicationStatusHistory
+      summary: Application status timeline
+      description: |
+        User-visible status changes, oldest first. Internal states are mapped to
+        their user-facing status and consecutive repeats are collapsed, so
+        internal-only moves (e.g. a failed payment rolling back to draft) do not
+        appear. Reasons and actors are not exposed.
+      responses:
+        "200":
+          description: The status timeline.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [history]
+                properties:
+                  history:
+                    type: array
+                    items:
+                      type: object
+                      required: [status, changed_at]
+                      properties:
+                        status:
+                          type: string
+                          enum: [draft, submitted, processing, decision, closed]
+                        changed_at: { type: string, format: date-time }
+              example:
+                history:
+                  - { status: draft, changed_at: "2026-10-15T10:00:00Z" }
+                  - { status: submitted, changed_at: "2026-10-15T10:05:00Z" }
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Application not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/applications/{id}/preview:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Bookings]
+      operationId: getApplicationPreview
+      summary: Filled application form preview (HTML)
+      description: |
+        Server-rendered HTML of the filled application form for the preview
+        modal. No PDF in v1. The passport number shows only its last 4 digits.
+        Sent with `Cache-Control: no-store`.
+      responses:
+        "200":
+          description: The rendered form.
+          content:
+            text/html:
+              schema: { type: string }
+        "401":
+          description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Application not found for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /api/v1/payments/orders:
     post:
       tags: [Payments]

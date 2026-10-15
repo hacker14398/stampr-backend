@@ -45,6 +45,8 @@ func (h *Handler) BookingRoutes() chi.Router {
 func (h *Handler) ApplicationRoutes() chi.Router {
 	r := chi.NewRouter()
 	r.Get("/{id}", h.GetApplication)
+	r.Get("/{id}/status-history", h.StatusHistory)
+	r.Get("/{id}/preview", h.Preview)
 	return r
 }
 
@@ -225,6 +227,24 @@ func (h *Handler) GetApplication(w http.ResponseWriter, r *http.Request) {
 	response.WriteJSON(w, http.StatusOK, toApplicationResponse(a))
 }
 
+// StatusHistory handles GET /api/v1/applications/{id}/status-history.
+func (h *Handler) StatusHistory(w http.ResponseWriter, r *http.Request) {
+	accountID, id, ok := scope(w, r)
+	if !ok {
+		return
+	}
+	changes, err := h.svc.StatusHistory(r.Context(), accountID, id)
+	if err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
+	out := make([]statusChangeResponse, 0, len(changes))
+	for _, c := range changes {
+		out = append(out, statusChangeResponse{Status: string(c.Status), ChangedAt: c.ChangedAt.UTC().Format(time.RFC3339)})
+	}
+	response.WriteJSON(w, http.StatusOK, map[string]any{"history": out})
+}
+
 // scope resolves the authenticated account and the {id} path param.
 func scope(w http.ResponseWriter, r *http.Request) (accountID, id uuid.UUID, ok bool) {
 	accountID, ok = session.AccountIDFromContext(r.Context())
@@ -270,6 +290,11 @@ type applicationResponse struct {
 	EmbassyFeePaise        int64  `json:"embassy_fee_paise"`
 	CreatedAt              string `json:"created_at"`
 	UpdatedAt              string `json:"updated_at"`
+}
+
+type statusChangeResponse struct {
+	Status    string `json:"status"`
+	ChangedAt string `json:"changed_at"`
 }
 
 type bookingDetailResponse struct {

@@ -95,6 +95,8 @@ func (s *Server) buildRouter() chi.Router {
 					// sub-routes (documents) are owned by different packages.
 					r.Route("/applications", func(ar chi.Router) {
 						ar.Get("/{id}", s.bookings.GetApplication)
+						ar.Get("/{id}/status-history", s.bookings.StatusHistory)
+						ar.Get("/{id}/preview", s.bookings.Preview)
 						if s.documents != nil {
 							ar.Post("/{id}/documents", s.documents.Upload)
 							ar.Get("/{id}/documents", s.documents.ListForApplication)
