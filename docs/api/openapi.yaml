@@ -27,6 +27,18 @@ info:
     get CORS headers, always with `Access-Control-Allow-Credentials: true` and
     never `*`. A preflight from any other origin gets 403 `origin_not_allowed`.
     `Retry-After` and `X-Request-Id` are exposed to browser scripts.
+    `Authorization` and `X-Stampr-Client` are allowed request headers.
+
+    - **Authentication.** Web clients use the HttpOnly `user_session` cookie.
+    Mobile clients send `X-Stampr-Client: mobile` on `POST /auth/login` and
+    `POST /auth/verify-otp` and get an opaque access token (15 minutes) and
+    refresh token (30 days, single use) in the body instead of the cookie.
+    They then send `Authorization: Bearer <access_token>`, which is accepted
+    wherever the cookie is; a missing, expired or revoked token gets 401
+    `unauthenticated`, and `POST /auth/token/refresh` exchanges the refresh
+    token for a new pair. A request with a Bearer header is judged by the
+    token alone (its cookies are ignored).
+
 
     - **CSRF.** `POST`, `PUT`, `PATCH` and `DELETE` with an `Origin` header
     (or, failing that, a `Referer`) that is not on the allow-list get 403
@@ -163,6 +175,12 @@ paths:
         for `verify-otp`.
 
 
+        `full_name` (trimmed, 1-100 characters, no control characters) is
+        required for individual accounts and optional for business accounts
+        (blank counts as not given). Optional consents: `marketing_email`,
+        `marketing_sms`, `cookies_non_essential`.
+
+
         Limits: 3 signups per hour per IP. The OTP send counts against the
         phone's budget shared with `/auth/otp/resend` (one per 30 s, five per
         hour).
@@ -177,9 +195,11 @@ paths:
               email: alice@example.com
               phone: "+919876543210"
               password: supersecret123
+              full_name: Alice Mathew
               consents:
                 - { type: processing, version: "v1.0", granted: true }
                 - { type: embassy_sharing, version: "v1.0", granted: true }
+                - { type: cookies_non_essential, version: "v1.0", granted: false }
       responses:
         "201":
           description: Account created; OTP sent.
@@ -212,11 +232,15 @@ paths:
       tags: [Auth]
       operationId: postAuthVerifyOTP
       summary: Verify phone OTP
+      parameters:
+        - $ref: "#/components/parameters/StamprClient"
       description: >
         Verifies the signup OTP, marks the phone verified and logs the account
-        in (sets `user_session`, clears `signup_binding`). Only
-        `purpose=signup` is accepted; a password-change code is checked inside
-        `POST /auth/password/change`.
+        in: the web gets the `user_session` cookie; with
+        `X-Stampr-Client: mobile` the body carries a bearer token pair instead
+        and no session cookie is set. `signup_binding` is cleared either way.
+        Only `purpose=signup` is accepted; a password-change code is checked
+        inside `POST /auth/password/change`.
 
 
         Each call uses one of the code's 5 attempts before the code is compared,
@@ -239,11 +263,23 @@ paths:
               purpose: signup
       responses:
         "200":
-          description: OTP verified; sets the user_session cookie.
+          description: >
+            OTP verified. Web: sets the user_session cookie and the body is
+            `{verified: true}`. Mobile: the body adds the token fields.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/VerifyOTPResponse"
+              examples:
+                web:
+                  value: { verified: true }
+                mobile:
+                  value:
+                    verified: true
+                    access_token: sat_q8Jx3mN2pV7rT1yW5zK0bC4dF6gH9jL2nP5sU8vX1aE
+                    refresh_token: srt_Z3xY7wV1uT5sR9qP3oN7mL1kJ5iH9gF3eD7cB1aZ5yX
+                    token_type: Bearer
+                    expires_in: 900
         "400":
           description: Validation failed or invalid OTP code.
           content:
@@ -314,9 +350,12 @@ paths:
       tags: [Auth]
       operationId: postAuthLogin
       summary: Log in with email and password
+      parameters:
+        - $ref: "#/components/parameters/StamprClient"
       description: >
-        Authenticates by email + password and sets the user_session cookie.
-        Wrong email and wrong password both return 401 with the same message
+        Authenticates by email + password and sets the user_session cookie, or
+        with `X-Stampr-Client: mobile` returns a bearer token pair in the body
+        (no cookie). Wrong email and wrong password both return 401 with the same message
         (no account enumeration). Login is blocked until the phone is verified.
         Rate-limited to 5 failed attempts per 15 minutes per email+IP and,
         separately, per email from any IP; once either trips, login for that
@@ -334,7 +373,9 @@ paths:
               password: supersecret123
       responses:
         "200":
-          description: Authenticated; sets user_session cookie.
+          description: >
+            Authenticated. Web: sets the user_session cookie. Mobile: the body
+            adds the token fields.
           content:
             application/json:
               schema:
@@ -374,10 +415,73 @@ paths:
       tags: [Auth]
       operationId: postAuthLogout
       summary: Log out
-      description: Invalidates the current session. Idempotent.
+      description: >
+        With the cookie, deletes the session and clears the cookie. With
+        `Authorization: Bearer`, revokes that login: its access and refresh
+        tokens stop working at once (other devices stay signed in).
+        Idempotent: without a valid login it still answers 204.
       responses:
         "204":
           description: Logged out (no content).
+
+  /api/v1/auth/token/refresh:
+    post:
+      tags: [Auth]
+      operationId: postAuthTokenRefresh
+      summary: Exchange a refresh token for a new token pair (mobile)
+      description: >
+        Returns a new access token and a new refresh token and retires the one
+        presented; each refresh token works once. The new refresh token is
+        valid for 30 days from now.
+
+
+        An unknown, expired, retired or revoked refresh token gets 401
+        `invalid_refresh_token`. Presenting a retired refresh token again is
+        treated as theft: every token of that login (including the pair just
+        issued from it) is revoked and the user must log in again. Clients
+        must therefore never refresh twice in parallel with the same token;
+        serialise refreshes and keep using the newest pair. A 5xx means the
+        check could not run; keep the tokens and retry.
+
+
+        Limit: 30 requests per minute per IP.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TokenRefreshRequest"
+            example:
+              refresh_token: srt_Z3xY7wV1uT5sR9qP3oN7mL1kJ5iH9gF3eD7cB1aZ5yX
+      responses:
+        "200":
+          description: New token pair; the presented refresh token is retired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPair"
+        "400":
+          description: Validation failed (no refresh_token).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: >
+            `invalid_refresh_token`: unknown, expired, retired or revoked (and,
+            on reuse, the whole login has now been revoked).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error:
+                  code: invalid_refresh_token
+                  message: refresh token is invalid, expired or revoked
+                  request_id: req_7m3kq2xw9d4rbtz6vh5ycn8pfa
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /api/v1/auth/password/reset/request:
     post:
@@ -388,8 +492,10 @@ paths:
         Starts the forgot-password flow. Always returns 200 regardless of
         whether the email is registered (no account enumeration); the lookup
         and the email happen after the response, so the response time does
-        not reveal it either. If the account exists, a single-use reset token
-        (valid 30 minutes) is emailed.
+        not reveal it either. If the account exists, an email with a
+        single-use link (valid 30 minutes) is sent:
+        `{WEB_BASE_URL}/reset/confirm?token=<token>`. That page posts the token
+        to `/auth/password/reset/confirm`.
 
 
         Limit: 3 requests per hour per IP and email.
@@ -424,7 +530,8 @@ paths:
       summary: Confirm a password reset
       description: >
         Completes the forgot-password flow with the emailed token and a new
-        password. Consumes the token and revokes all of the account's sessions.
+        password. Consumes the token and signs the account out everywhere: all
+        web sessions and all mobile token logins are revoked.
 
 
         Limit: 5 requests per 15 minutes per IP.
@@ -462,8 +569,9 @@ paths:
         Authenticated, two-step change discriminated by `action`. Step 1
         (`initiate`) sends an OTP to the account's verified phone. Step 2
         (`confirm`) supplies the current password, new password, and OTP; on
-        success the password is changed and all *other* sessions are revoked
-        (the calling session stays active).
+        success the password is changed and all *other* logins are revoked,
+        web sessions and mobile token logins alike (the caller's own login,
+        cookie or bearer, stays active).
 
 
         `initiate` is limited by the phone's OTP budget for password change:
@@ -514,14 +622,32 @@ paths:
       tags: [Account]
       operationId: getMe
       summary: Current account
-      description: Returns the authenticated account's profile.
+      description: >
+        Returns the authenticated account's profile, plus the state of an email
+        change: `email_change_pending` is true while an unused, unexpired
+        verification link exists (started by `PATCH /api/v1/me`), and
+        `pending_email` is the address it was sent to (null otherwise). `email`
+        stays the current address until the change is confirmed.
       responses:
         "200":
           description: Account details.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MeResponse"
+                $ref: "#/components/schemas/MeGetResponse"
+              example:
+                account_id: 5b0c6f2e-8a43-4d36-9a55-2f1d8e7c3b10
+                account_type: individual
+                email: alice@example.com
+                phone: "+919876543210"
+                full_name: Alice Mathew
+                display_name: Alice
+                email_verified: true
+                phone_verified: true
+                business_details: null
+                created_at: "2026-12-21T10:00:00Z"
+                email_change_pending: true
+                pending_email: alice.new@example.com
         "401":
           description: No valid session.
           content:
@@ -536,8 +662,13 @@ paths:
         Authenticated self-service edit of a limited set of fields. Changing
         `email` does not take effect immediately: a verification token is mailed
         to the new address and the current email keeps working until the change
-        is confirmed at `POST /api/v1/me/email/verify`. `business_address` (object)
-        is only accepted for business accounts and is persisted immediately.
+        is confirmed at `POST /api/v1/me/email/verify`. The email carries the
+        link `{WEB_BASE_URL}/verify-email?token=<token>`; that page posts the
+        token there. `full_name` follows the signup rules and is applied
+        immediately; `null` or a blank string clears it, which only business
+        accounts may do (400 for individual accounts). `business_address`
+        (object) is only accepted for business accounts and is persisted
+        immediately.
         At least one field must be supplied. Security-sensitive fields (phone,
         password) are changed through their own dedicated endpoints.
       requestBody:
@@ -551,9 +682,11 @@ paths:
       responses:
         "200":
           description: >
-            Updated account. When an email change was requested,
-            `email_change_pending` is true and `pending_email` holds the address
-            awaiting verification (the `email` field still shows the current one).
+            Updated account. `email_change_pending` is true while an email
+            change awaits confirmation, whether this request started it or an
+            earlier one did, and `pending_email` holds that address (the `email`
+            field still shows the current one). Unlike `GET /api/v1/me`,
+            `pending_email` is omitted (not null) when nothing is pending.
           content:
             application/json:
               schema:
@@ -1901,7 +2034,7 @@ components:
               type: string
               description: >
                 Canonical error code: validation_failed, unauthenticated,
-                forbidden, origin_not_allowed, not_found, method_not_allowed,
+                invalid_refresh_token, forbidden, origin_not_allowed, not_found, method_not_allowed,
                 conflict, idempotency_key_replay, payload_too_large,
                 rate_limited, dependency_failure, internal_error.
             message:
@@ -1942,6 +2075,14 @@ components:
           maxLength: 72
           description: 8 to 72 bytes (bcrypt's input limit).
           example: supersecret123
+        full_name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: >
+            Trimmed; 1-100 characters, no control characters. Required when
+            account_type is individual, optional for business.
+          example: Alice Mathew
         business_legal_name:
           type: string
           description: Required when account_type is business.
@@ -1963,7 +2104,7 @@ components:
       properties:
         type:
           type: string
-          enum: [processing, embassy_sharing, marketing_email, marketing_sms]
+          enum: [processing, embassy_sharing, marketing_email, marketing_sms, cookies_non_essential]
           example: processing
         version:
           type: string
@@ -2034,12 +2175,46 @@ components:
     VerifyOTPResponse:
       type: object
       required: [verified]
+      description: >
+        `{verified: true}` for the web. With `X-Stampr-Client: mobile` the
+        TokenPair fields are added.
       properties:
         verified:
           type: boolean
-        session_id:
+        access_token:
+          $ref: "#/components/schemas/TokenPair/properties/access_token"
+        refresh_token:
+          $ref: "#/components/schemas/TokenPair/properties/refresh_token"
+        token_type:
+          $ref: "#/components/schemas/TokenPair/properties/token_type"
+        expires_in:
+          $ref: "#/components/schemas/TokenPair/properties/expires_in"
+
+    TokenPair:
+      type: object
+      description: Bearer tokens for mobile clients (opaque strings; never parse them).
+      required: [access_token, refresh_token, token_type, expires_in]
+      properties:
+        access_token:
           type: string
-          description: The new session's id (also set as the user_session cookie).
+          description: "Send as `Authorization: Bearer <access_token>`. Valid 15 minutes."
+        refresh_token:
+          type: string
+          description: "Single use; exchange at `POST /auth/token/refresh`. Valid 30 days."
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+          description: Seconds until the access token expires (900).
+          example: 900
+
+    TokenRefreshRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
 
     LoginRequest:
       type: object
@@ -2056,6 +2231,7 @@ components:
     LoginResponse:
       type: object
       required: [account_id, account_type, must_change_password]
+      description: "With `X-Stampr-Client: mobile` the TokenPair fields are added."
       properties:
         account_id:
           type: string
@@ -2065,6 +2241,14 @@ components:
           enum: [individual, business]
         must_change_password:
           type: boolean
+        access_token:
+          $ref: "#/components/schemas/TokenPair/properties/access_token"
+        refresh_token:
+          $ref: "#/components/schemas/TokenPair/properties/refresh_token"
+        token_type:
+          $ref: "#/components/schemas/TokenPair/properties/token_type"
+        expires_in:
+          $ref: "#/components/schemas/TokenPair/properties/expires_in"
 
     PasswordResetRequest:
       type: object
@@ -2148,7 +2332,7 @@ components:
     MeResponse:
       type: object
       required:
-        [account_id, account_type, email, phone, email_verified, phone_verified, created_at]
+        [account_id, account_type, email, phone, full_name, display_name, email_verified, phone_verified, created_at]
       properties:
         account_id:
           type: string
@@ -2161,6 +2345,16 @@ components:
           format: email
         phone:
           type: string
+        full_name:
+          type: [string, "null"]
+          description: The account holder's name; null if never set (older accounts, some business accounts).
+          example: Alice Mathew
+        display_name:
+          type: string
+          description: >
+            Short greeting name, always present: the first word of full_name;
+            else the business legal name; else the part of the email before "@".
+          example: Alice
         email_verified:
           type: boolean
         phone_verified:
@@ -2174,17 +2368,38 @@ components:
           type: string
           format: date-time
 
+    MeGetResponse:
+      allOf:
+        - $ref: "#/components/schemas/MeResponse"
+        - type: object
+          required: [email_change_pending, pending_email]
+          properties:
+            email_change_pending:
+              type: boolean
+              description: True while an unused, unexpired email-change verification link exists.
+            pending_email:
+              type: [string, "null"]
+              format: email
+              description: The address awaiting verification; null when no change is pending.
+
     MePatchRequest:
       type: object
       description: >
         At least one field must be present. `email` starts a verify-before-switch
-        change; `business_address` (business accounts only) is applied immediately.
+        change; `full_name` and `business_address` (business accounts only) are
+        applied immediately.
       minProperties: 1
       properties:
         email:
           type: string
           format: email
-          description: New email; triggers a verification token to the new address.
+          description: New email; triggers a verification link to the new address.
+        full_name:
+          type: [string, "null"]
+          maxLength: 100
+          description: >
+            Same rules as signup. null or blank clears it (business accounts
+            only; 400 for individual accounts).
         business_address:
           type: object
           additionalProperties: true
@@ -2199,11 +2414,13 @@ components:
           properties:
             email_change_pending:
               type: boolean
-              description: True when a verification token was mailed to a new address.
+              description: >
+                True while an unused, unexpired email-change verification link
+                exists (from this request or an earlier one).
             pending_email:
               type: string
               format: email
-              description: The address awaiting verification, when a change is pending.
+              description: The address awaiting verification; omitted when no change is pending.
 
     MeEmailVerifyRequest:
       type: object
@@ -2906,6 +3123,30 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ApplicantDocument"
+
+  parameters:
+    StamprClient:
+      name: X-Stampr-Client
+      in: header
+      required: false
+      description: >
+        `mobile` switches the response to token mode (TokenPair fields in the
+        body, no session cookie). Absent or any other value: web mode
+        (cookie). Case-insensitive.
+      schema:
+        type: string
+        enum: [mobile]
+
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: user_session
+      description: Web login (HttpOnly; set by login and verify-otp).
+    bearerToken:
+      type: http
+      scheme: bearer
+      description: Mobile login. Opaque access token from login, verify-otp or token refresh.
 
   responses:
     RateLimited:

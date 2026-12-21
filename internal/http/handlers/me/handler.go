@@ -49,6 +49,8 @@ type meResponse struct {
 	AccountType     string           `json:"account_type"`
 	Email           string           `json:"email"`
 	Phone           string           `json:"phone"`
+	FullName        *string          `json:"full_name"`    // null when not set
+	DisplayName     string           `json:"display_name"` // always present (Account.DisplayName)
 	EmailVerified   bool             `json:"email_verified"`
 	PhoneVerified   bool             `json:"phone_verified"`
 	BusinessDetails *businessDetails `json:"business_details"`
@@ -69,8 +71,28 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		handlers.WriteError(w, r, err)
 		return
 	}
+	pending, err := h.profile.PendingEmailChange(r.Context(), accountID)
+	if err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
 
-	response.WriteJSON(w, http.StatusOK, toMeResponse(account))
+	resp := getResponse{meResponse: toMeResponse(account), EmailChangePending: pending != ""}
+	if pending != "" {
+		resp.PendingEmail = &pending
+	}
+	response.WriteJSON(w, http.StatusOK, resp)
+}
+
+// getResponse is GET /me: the account plus the state of an email change, so a
+// reloaded profile page can still say "waiting for you to confirm".
+type getResponse struct {
+	meResponse
+	// EmailChangePending is true while an unused, unexpired verification token
+	// exists for the account.
+	EmailChangePending bool `json:"email_change_pending"`
+	// PendingEmail is that token's new address; null when nothing is pending.
+	PendingEmail *string `json:"pending_email"`
 }
 
 func toMeResponse(a *domain.Account) meResponse {
@@ -79,6 +101,8 @@ func toMeResponse(a *domain.Account) meResponse {
 		AccountType:   string(a.AccountType),
 		Email:         a.Email,
 		Phone:         a.Phone,
+		FullName:      a.FullName,
+		DisplayName:   a.DisplayName(),
 		EmailVerified: a.EmailVerifiedAt != nil,
 		PhoneVerified: a.PhoneVerifiedAt != nil,
 		CreatedAt:     a.CreatedAt.UTC().Format(time.RFC3339),
@@ -100,21 +124,27 @@ func toMeResponse(a *domain.Account) meResponse {
 }
 
 type patchRequest struct {
-	Email           *string         `json:"email" validate:"omitempty,email"`
+	Email *string `json:"email" validate:"omitempty,email"`
+	// FullName is raw so an explicit null (clear; business accounts only) can
+	// be told apart from an omitted field.
+	FullName        json.RawMessage `json:"full_name"`
 	BusinessAddress json.RawMessage `json:"business_address"`
 }
 
 type patchResponse struct {
 	meResponse
-	// EmailChangePending is true when a verification token was mailed to a new
-	// address; the account email only switches once it is confirmed.
-	EmailChangePending bool   `json:"email_change_pending"`
-	PendingEmail       string `json:"pending_email,omitempty"`
+	// EmailChangePending is true while a verification token mailed to a new
+	// address is unused and unexpired (started by this request or an earlier
+	// one); the account email only switches once it is confirmed.
+	EmailChangePending bool `json:"email_change_pending"`
+	// PendingEmail is omitted when nothing is pending (shape unchanged since
+	// Phase 0; GET /me sends null instead).
+	PendingEmail string `json:"pending_email,omitempty"`
 }
 
 // Patch handles PATCH /api/v1/me. It edits the limited self-service fields
-// (email — verify-before-switch; business_address). The body must contain at
-// least one of those fields.
+// (email — verify-before-switch; full_name; business_address). The body must
+// contain at least one of those fields.
 func (h *Handler) Patch(w http.ResponseWriter, r *http.Request) {
 	accountID, ok := session.AccountIDFromContext(r.Context())
 	if !ok {
@@ -129,6 +159,19 @@ func (h *Handler) Patch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	in := profile.UpdateInput{Email: req.Email}
+	if req.FullName != nil {
+		in.SetFullName = true
+		if string(req.FullName) != "null" {
+			var name string
+			if err := json.Unmarshal(req.FullName, &name); err != nil {
+				handlers.WriteAPIError(w, r, apierr.ValidationFailed(
+					"full_name must be a string or null",
+					[]apierr.FieldDetail{{Field: "full_name", Issue: "must be a string or null"}}))
+				return
+			}
+			in.FullName = &name
+		}
+	}
 	if req.BusinessAddress != nil {
 		var addr map[string]any
 		if err := json.Unmarshal(req.BusinessAddress, &addr); err != nil {
@@ -141,7 +184,7 @@ func (h *Handler) Patch(w http.ResponseWriter, r *http.Request) {
 		in.SetBusinessAddress = true
 	}
 
-	if in.Email == nil && !in.SetBusinessAddress {
+	if in.Email == nil && !in.SetFullName && !in.SetBusinessAddress {
 		handlers.WriteAPIError(w, r, apierr.ValidationFailed("no updatable fields provided", nil))
 		return
 	}

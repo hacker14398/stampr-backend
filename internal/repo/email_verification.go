@@ -16,6 +16,9 @@ type EmailVerificationTokenRepo interface {
 	// GetActiveByHash returns the unconsumed, unexpired token for tokenHash, or
 	// ErrNotFound.
 	GetActiveByHash(ctx context.Context, tokenHash string) (*domain.EmailVerificationToken, error)
+	// GetActiveForAccount returns the account's newest unconsumed, unexpired
+	// token (the pending email change), or ErrNotFound when none is pending.
+	GetActiveForAccount(ctx context.Context, accountID uuid.UUID) (*domain.EmailVerificationToken, error)
 	// Consume marks a token as used.
 	Consume(ctx context.Context, id uuid.UUID, consumedAt time.Time) error
 	// InvalidateForAccount consumes all active tokens for an account so only the

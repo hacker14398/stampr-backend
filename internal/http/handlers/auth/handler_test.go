@@ -164,18 +164,25 @@ func decodeError(t *testing.T, rr *httptest.ResponseRecorder) errorBody {
 }
 
 // fakeSignup records calls; resendErr is returned by ResendOTP when set.
+// VerifyPhoneOTP succeeds with verified when it is set.
 type fakeSignup struct {
 	resendErr   error
 	resendCalls int
 	signupCalls int
+	lastInput   signup.Input
+	verified    *domain.Account
 }
 
-func (f *fakeSignup) Signup(context.Context, signup.Input) (*signup.Result, error) {
+func (f *fakeSignup) Signup(_ context.Context, in signup.Input) (*signup.Result, error) {
 	f.signupCalls++
+	f.lastInput = in
 	return &signup.Result{AccountID: uuid.New(), PhoneOTPSentAt: time.Now()}, nil
 }
 
 func (f *fakeSignup) VerifyPhoneOTP(context.Context, string, string, *uuid.UUID) (*domain.Account, error) {
+	if f.verified != nil {
+		return f.verified, nil
+	}
 	return nil, apierr.ValidationFailed("invalid OTP code", nil)
 }
 
@@ -279,6 +286,9 @@ func TestRouteLimitsReturn429(t *testing.T) {
 		}},
 		{"reset-confirm", auth.Limits{ResetConfirm: denyAll{time.Hour}}, func(h *auth.Handler) *httptest.ResponseRecorder {
 			return post(h.PasswordResetConfirm, "/auth/password/reset/confirm", `{"token":"t","new_password":"secret123"}`)
+		}},
+		{"token-refresh", auth.Limits{TokenRefresh: denyAll{time.Hour}}, func(h *auth.Handler) *httptest.ResponseRecorder {
+			return post(h.RefreshToken, "/auth/token/refresh", `{"refresh_token":"srt_x"}`)
 		}},
 	}
 	for _, tc := range cases {

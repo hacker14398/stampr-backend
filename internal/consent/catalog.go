@@ -34,6 +34,11 @@ var catalog = map[domain.ConsentType]map[string]string{
 	domain.ConsentTypeMarketingSMS: {
 		VersionV1: "I consent to receive marketing SMS from VisaPortal about products, offers, and travel updates.",
 	},
+	// Phase 1: the web cookie banner records this choice at signup.
+	// Placeholder wording until counsel signs off the cookie policy (§15).
+	domain.ConsentTypeCookiesNonEssential: {
+		VersionV1: "I consent to VisaPortal using non-essential cookies (analytics and preferences) on this device.",
+	},
 }
 
 // RequiredAtSignup are consents that must be granted to create an account.

@@ -61,6 +61,20 @@ func (r *EmailVerificationTokenRepo) GetActiveByHash(ctx context.Context, tokenH
 	return scanEmailVerificationToken(r.pool.QueryRow(ctx, q, tokenHash))
 }
 
+func (r *EmailVerificationTokenRepo) GetActiveForAccount(ctx context.Context, accountID uuid.UUID) (*domain.EmailVerificationToken, error) {
+	// Uses the partial index on account_id WHERE consumed_at IS NULL. A new
+	// change request consumes older tokens, so at most one row normally matches;
+	// the ORDER BY makes the newest win regardless.
+	q := `SELECT ` + emailVerificationTokenColumns + `
+		FROM email_verification_tokens
+		WHERE account_id = $1::uuid
+		  AND consumed_at IS NULL
+		  AND expires_at > now()
+		ORDER BY created_at DESC
+		LIMIT 1`
+	return scanEmailVerificationToken(r.pool.QueryRow(ctx, q, accountID.String()))
+}
+
 func (r *EmailVerificationTokenRepo) Consume(ctx context.Context, id uuid.UUID, consumedAt time.Time) error {
 	const q = `
 		UPDATE email_verification_tokens SET consumed_at = $2

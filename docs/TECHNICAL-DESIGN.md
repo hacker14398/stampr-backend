@@ -1,6 +1,6 @@
 # Stampr Backend — Technical Design & Engineering Reference
 
-**Status**: Living document · **Owner**: Backend engineering · **Last updated**: 2026-10-15
+**Status**: Living document · **Owner**: Backend engineering · **Last updated**: 2026-12-21
 
 This is the **main working document** for building the Stampr backend (the Visa Application Portal). It describes how the system is designed, the full API surface, the conventions every change follows, and the current state of the code. It is updated on **every** change that affects design, schema, API, state machines, jobs, integrations, or security posture.
 
@@ -143,14 +143,15 @@ cmd/api/main.go                 # config → logger → db → redis → wiring 
 internal/
   config/                       # env loader (+ .env), fail-fast
   observability/                # JSON slog logger + request-logging middleware
-  db/{db.go,migrations/}        # pgxpool + golang-migrate files (000001–000015)
+  db/{db.go,migrations/}        # pgxpool + golang-migrate files (000001–000020)
   cache/                        # go-redis client
   server/server.go              # chi router; composes every route group under /api/v1
   wiring/                       # builds repos/services/handlers; adapter selection (fake vs real)
   domain/                       # entities + enums (account, applicant, catalogue, booking, application, payment, documents)
   repo/ + repo/postgres/        # storage interfaces + hand-written pgx implementations
   state/                        # booking + application FSMs (CanTransition) + internal→user-facing map
-  auth/{signup,otp,login,session,password,passwordreset,passwordchange}/
+  auth/{signup,otp,login,session,token,password,passwordreset,passwordchange}/
+                                # session: cookie sessions + the shared auth context; token: mobile bearer tokens (D30)
   profile/                      # PATCH /me + verify-before-switch email change
   applicant/  applicantdoc/     # applicants CRUD; identity-document upload/scan
   catalogue/                    # destinations, visa types, pricing, quote engine
@@ -158,7 +159,8 @@ internal/
   payment/{fake,razorpay}/      # gateway seam; Razorpay signature/HMAC verify (live order creation pending)
   document/                     # application-document upload/scan
   storage/fake  scan/fake       # S3 / ClamAV seams (fake only so far)
-  sms/{fake,msg91}  email/fake  # notification adapters; notify/template holds the message catalog
+  sms/{fake,msg91}  email/{fake,smtp}  # notification adapters; notify/template holds the message catalog
+  weblink/                      # web-app links put in emails (WEB_BASE_URL)
   fieldcrypt/                   # AES-256-GCM field encryption + blind index (KMS stand-in, D3)
   ratelimit/                    # Redis counters (login throttling)
   consent/                      # consent catalog (versioned text snapshots)
@@ -263,7 +265,7 @@ Target scheme: AWS Encryption SDK envelope encryption, KMS-managed CMK, per-fiel
 - **Triggers**: `updated_at` maintenance; worker-assignment country validation; (optional v2) DB-level state-transition validation.
 - **Migrations**: `golang-migrate`, files `internal/db/migrations/NNNNN_*.up.sql` / `.down.sql`. One logical change per migration. Up migrations must be safe on a live DB (add nullable → backfill → constrain). Down migrations written but **not auto-run in prod** — forward-fix is the rollback strategy. See [§12.4](#124-database-migrations).
 
-> **Status**: migration tooling (golang-migrate) is wired via Makefile targets (`migrate-up`/`-down`/`-create`/`-version`/`-force`). Migrations `000001`–`000019`: bootstrap, accounts, consents, `otp_codes`, password-reset and email-verification tokens, `applicants`, catalogue (+ seed), `bookings` + `applications`, `payments` + `webhook_events`, `application_documents`, `applicant_documents`, `application_state_history`, `payment_attempts` (`000016`), webhook retry columns (`000017`), per-account idempotency keys (`000018`), the corrected active-application index (`000019`). `deploy/sql/roles.sql` provisions `app_role`/`migration_role`. The Makefile auto-includes `.env`; migrations use `MIGRATE_DATABASE_URL` (→ `migration_role`) if set, else `DATABASE_URL`. Repos are hand-written pgx for now; sqlc adoption is a planned fast-follow.
+> **Status**: migration tooling (golang-migrate) is wired via Makefile targets (`migrate-up`/`-down`/`-create`/`-version`/`-force`). Migrations `000001`–`000019`: bootstrap, accounts, consents, `otp_codes`, password-reset and email-verification tokens, `applicants`, catalogue (+ seed), `bookings` + `applications`, `payments` + `webhook_events`, `application_documents`, `applicant_documents`, `application_state_history`, `payment_attempts` (`000016`), webhook retry columns (`000017`), per-account idempotency keys (`000018`), the corrected active-application index (`000019`), `accounts.full_name` (`000020`). `deploy/sql/roles.sql` provisions `app_role`/`migration_role`. The Makefile auto-includes `.env`; migrations use `MIGRATE_DATABASE_URL` (→ `migration_role`) if set, else `DATABASE_URL`. Repos are hand-written pgx for now; sqlc adoption is a planned fast-follow.
 
 ---
 
@@ -356,15 +358,17 @@ Two roots: **`/api/v1/*`** (user, `user_session` cookie) and **`/api/v1/admin/*`
 
 **Auth** (`/api/v1/auth`)
 - `POST /signup` — create account, send phone OTP. 201; login blocked until phone verified.
-- `POST /verify-otp` — verify signup/password-change OTP; sets `user_session` on signup.
-- `POST /login` — email+password; sets cookie; rate-limited 5/15min per email+IP, lockout 15min.
-- `POST /logout` — 204.
+- `POST /verify-otp` — verify signup OTP; sets `user_session` (web) or returns a bearer token pair (`X-Stampr-Client: mobile`, D30).
+- `POST /otp/resend` — resend the signup OTP; `{otp_sent_at, resend_available_at}` (D23).
+- `POST /login` — email+password; sets cookie (web) or returns a token pair (mobile); rate-limited 5/15min per email+IP, lockout 15min.
+- `POST /token/refresh` — mobile only: single-use refresh token → new pair; reuse revokes the login (D30).
+- `POST /logout` — 204; cookie: deletes the session; Bearer: revokes that token login.
 - `POST /password/reset/request` — always 200 (no enumeration); token 30min.
 - `POST /password/reset/confirm` — token + new password.
 - `POST /password/change` — authed, two-step (`initiate` → OTP → `confirm`); invalidates other sessions.
 
 **Account / Me** (`/api/v1/me`)
-- `GET /me`, `PATCH /me` (limited fields; email change re-triggers verification).
+- `GET /me`, `PATCH /me` (limited fields: `email` verify-before-switch, `full_name`, `business_address`; responses carry `full_name` and `display_name`, D31, and the email-change state `email_change_pending` / `pending_email`, read from the account's unused, unexpired verification token; GET sends `pending_email: null`, PATCH omits it, when nothing is pending).
 - `GET /me/consents`, `PATCH /me/consents` (grant/revoke, version snapshot).
 - `POST /me/data-export` — 202, async job, emailed signed link.
 - `POST /me/erasure-request` — 202, account → `pending_erasure`, immediate queued erasure.
@@ -458,7 +462,7 @@ Every external dependency sits behind a Go **adapter interface** in its domain p
 |-------------|---------|---------|-----------|
 | **Razorpay** | `internal/payment/razorpay` | orders, signature verify, webhooks, refunds | verify webhook on **raw body**; idempotency via `webhook_events`; invalid signature → 200 + Sentry (don't tip off attacker); live mode needs KYC (launch-blocker) |
 | **MSG91** | `internal/sms/msg91` | OTP + transactional SMS | DLT-registered templates only; 6-char sender ID; 60s per-recipient OTP cooldown |
-| **AWS SES** | `internal/email/ses` | transactional email | sandbox→prod access (launch-blocker); SPF/DKIM/DMARC; bounce/complaint via SNS→`email_suppressions` |
+| **AWS SES** | `internal/email/smtp` (SES SMTP endpoint; D32) | transactional email | sandbox→prod access (launch-blocker); SPF/DKIM/DMARC; bounce/complaint via SNS→`email_suppressions`. Locally: Mailpit (`docker compose up -d mailpit`) |
 | **AWS S3** | `internal/storage/s3` | raw / clean (SSE-KMS) / static buckets | server-generated keys; no public objects; 15-min signed URLs; lifecycle: raw 7d, quarantine 90d |
 | **AWS Textract** | `internal/ocr/textract` | passport MRZ (`AnalyzeID`) | confidence ≥85 accepted; off the request path; failure → manual review |
 | **ClamAV** | `internal/antivirus/clamav` | virus scan every upload | INSTREAM (no local disk); `freshclam` every 4h; FOUND → quarantine |
@@ -478,6 +482,7 @@ Non-optional baseline. Full detail in [spec 09](./spec/09-security-and-complianc
 - **Users**: email+password (bcrypt cost 12); password ≥8 chars with a letter and a number; lockout 5 fails/15min → 15min; phone OTP at signup + password change (not every login); server-side Redis sessions, cookie `user_session` (HTTPOnly, Secure, SameSite=Lax, domain `example.com`), 30-day sliding TTL.
 - **Staff**: separate table/code/Redis keyspace; cookie `admin_session` on `admin.example.com`; password ≥12 with letter+number+special; **TOTP mandatory** (encrypted secret, 10 hashed backup codes); session 8h absolute / 30min idle; lockout 3 fails → 30min.
 - Session ID: 256-bit random base64url; revocable individually (logout) or in bulk (password change).
+- **Mobile clients** (D30): `X-Stampr-Client: mobile` on login/verify-otp returns an opaque access token (15 min) and refresh token (30 days, single use, rotated on every refresh) instead of the cookie. Tokens live in Redis as SHA-256 hashes only; a "login" groups one device's tokens so logout, refresh-token reuse, password change (all other logins) and password reset (all logins) revoke them at once. `Authorization: Bearer` is accepted wherever the cookie is, through the same session context (`session.FromContext`), so handlers do not care which was used.
 
 ### 9.2 Authorisation (RBAC)
 
@@ -613,7 +618,7 @@ Live routes (all under `/api/v1` except the probes):
 | Area | Routes |
 |------|--------|
 | Ops | `GET /healthz`, `GET /readyz` |
-| Auth | `POST /auth/{signup,verify-otp,login,logout}`, `POST /auth/password/reset/{request,confirm}`, `POST /auth/password/change` |
+| Auth | `POST /auth/{signup,verify-otp,login,logout}`, `POST /auth/otp/resend`, `POST /auth/token/refresh`, `POST /auth/password/reset/{request,confirm}`, `POST /auth/password/change` |
 | Me | `GET /me`, `PATCH /me`, `POST /me/email/verify` |
 | Applicants | `GET/POST /me/applicants`, `GET/PATCH/DELETE /me/applicants/:id`, `GET/POST /me/applicants/:id/documents`, `GET/DELETE …/documents/:doc_id`, `GET …/documents/:doc_id/download-url` |
 | Catalogue (public) | `GET /destinations`, `GET /destinations/suggest`, `GET /destinations/:cc`, `GET /destinations/:cc/visa-types/:code`, `POST …/quote` |
@@ -648,15 +653,22 @@ Live routes (all under `/api/v1` except the probes):
 | D18 | Active-application uniqueness | spec 2.4: active = not in {visa_issued/delivered, rejected/closed, cancelled, refunded} | partial unique index covers `payment_pending` + post-payment non-terminal states (`state.CheckoutOrActiveStatuses`); drafts never block; `rejected`, `refund_initiated`, `refund_completed`, `cancelled`, `closed`, `delivered`, `visa_issued` are inactive. Booking create/PATCH refuses an applicant with a post-payment active application (409); a second booking for an applicant already in checkout is refused at `POST /payments/orders` | Deliberate (review T4, D13). Many drafts per applicant are allowed; only one can be in checkout or paid |
 | D19 | Booking edits | spec 5.6: PATCH modifies a draft | PATCH keeps applications per applicant (same id, documents, history; fees and speed updated in place), inserts added ones and deletes dropped draft applications (their documents and history go with them); the write re-checks `status = draft` and the read `updated_at` under the booking lock, so an edit racing `POST /payments/orders` or another edit gets 409. Per-application `service_fee_paise` is net of its share of the group discount (largest-remainder split, so fees sum to the total) | Deliberate (review H6, C3, H7). Storage objects of a dropped application's documents are not deleted (same gap as M12) |
 | D20 | Rate limiting | Redis token bucket on every route (§9.5): general authed 100/min, uploads 10/min, payment orders 5/min | Fixed-window Redis counters (`internal/ratelimit`) on the auth routes only: signup 3/h per IP, verify-otp 10/h per phone, reset request 3/h per IP+email, reset confirm 5/15 min per IP, login 5 failures/15 min per email+IP **and** per email. OTP sends (signup, `/auth/otp/resend`, password-change initiate) share a per-phone budget of 1 per 30 s and 5 per hour. Route limiters fail open on a Redis error; the OTP budget fails closed | Partial. Add the general, upload and payment limits with the next platform pass |
-| D21 | CSRF | CORS allow-list + SameSite cookie (§9.6) | Also an Origin/Referer check on every unsafe method (403 `origin_not_allowed`). A request with neither header passes when it carries no session cookie (server-to-server); with the cookie it is refused outside development. `Authorization: Bearer` requests (cookies dropped) and `/webhooks/*` are exempt | Decided. Revisit when mobile token auth lands |
+| D21 | CSRF | CORS allow-list + SameSite cookie (§9.6) | Also an Origin/Referer check on every unsafe method (403 `origin_not_allowed`). A request with neither header passes when it carries no session cookie (server-to-server); with the cookie it is refused outside development. `Authorization: Bearer` requests (cookies dropped) and `/webhooks/*` are exempt | Decided. Re-checked with mobile tokens (Phase 1): every request with a Bearer header loses its cookies before session loading, and `session.BearerToken` parses the header exactly like the CSRF check, so a Bearer request authenticates only by its token (a bad token is 401, never a cookie fallback). A browser cannot add the header cross-site without a preflight |
 | D22 | Signup uniqueness | 409 when email or phone is in use (§5.2) | 409 only against a phone-verified account; an unverified one is replaced in the signup transaction. An HttpOnly `signup_binding` cookie ties verify-otp to the browser that signed up. Residual: cookie-less clients skip the binding check; a third party can spend a phone's 5 OTP sends per hour; an account whose email was never verified can still be phone-verified by whoever owns the phone | Open. Require email verification (or bind on email) before the email is treated as taken |
 | D23 | OTP endpoints | `verify-otp` takes `purpose` signup or password_change; no resend endpoint | `verify-otp` accepts `signup` only (password-change codes are checked inside `/auth/password/change`, which needs a session). New `POST /auth/otp/resend` (`{phone, purpose: signup}`), same 200 for unknown phones | Decided |
 | D24 | Post-response work | jobs on the worker (§7) | Reset-mail and resend-SMS lookups run on an in-process goroutine runner (`internal/async`) so the response time does not depend on whether the account exists; drained for 10 s on shutdown, lost on a crash | Interim. Move onto the worker/outbox with D5 |
 | D25 | Password length | accept up to 200 chars and rely on bcrypt truncation (§9.1) | Rejected above 72 bytes (400). `x/crypto/bcrypt` refuses longer input, which used to surface as a 500 | Open. Update spec text, or pre-hash before bcrypt if long passphrases are wanted |
 | D26 | Security headers | one CSP allowing Razorpay checkout on every response (§9.6) | The API sends `default-src 'none'; frame-ancestors 'none'` (it serves JSON; the web app sets its own CSP). The application preview HTML gets its own CSP (inline styles, framable only by `CORS_ALLOWED_ORIGINS`). HSTS outside development. One CORS list for all clients (no separate admin list yet) | Decided. Add the admin origin list with the admin API |
 | D27 | Go toolchain | go 1.25 | `go 1.25.0` directive plus `toolchain go1.27.5`: go1.25.x is out of support and govulncheck reports reachable net/http and html/template CVEs. `x/crypto` stays at v0.55.0 (newer needs a go 1.26 directive); 3 advisories in packages we do not call remain | Open. Raise the go directive with D1 |
-| D28 | Environments | staging mirrors production with test-mode integrations | Config fails closed: outside development the server refuses fake email/storage/scan/payment adapters, so staging cannot boot until the SES/S3/ClamAV adapters exist (`ALLOW_FAKE_SMS=true` is the only staging exception) | Expected. Unblocks as the real adapters land |
-| D29 | CI | sqlc check, coverage gate, testcontainers, ECR push (§12.2) | `.github/workflows/ci.yml`: build+vet, unit (`-race`), integration on Postgres 16/Redis 7 service containers, golangci-lint, gosec, govulncheck, Redocly lint, Docker build (no push). No sqlc or coverage gate | Partial |
+| D28 | Environments | staging mirrors production with test-mode integrations | Config fails closed: outside development the server refuses fake email/storage/scan/payment adapters, so staging cannot boot until the S3/ClamAV adapters exist (`ALLOW_FAKE_SMS=true` and `OTP_TEST_PHONES` are the staging exceptions). Email has a real adapter since Phase 1 (`EMAIL_PROVIDER=smtp`, D32) | Expected. Unblocks as the real adapters land |
+| D29 | CI | sqlc check, coverage gate, testcontainers, ECR push (§12.2) | `.github/workflows/ci.yml`: build+vet, unit (`-race`), integration on Postgres 16/Redis 7 service containers (`TEST_REDIS_URL` runs the token flows against the real Redis), golangci-lint, gosec, govulncheck, Redocly lint, Docker build (no push). No sqlc or coverage gate | Partial |
+| D30 | Mobile auth | v1 is responsive web only (OUT-16); session cookie auth (ADR-004) | Phase 1 adds mobile token mode: `X-Stampr-Client: mobile` on `POST /auth/login` and `POST /auth/verify-otp` returns `access_token` (opaque, 15 min), `refresh_token` (opaque, 30 days, single use), `token_type`, `expires_in`, and no session cookie. `POST /auth/token/refresh` rotates (the login's 30 days restart, like the web session's sliding TTL); presenting a retired refresh token revokes the whole login (strict: no grace window, so a client that refreshes twice in parallel signs itself out); 401 `invalid_refresh_token`; 30/min per IP. Redis keys `token:user:{login,access,refresh,account}:*` hold SHA-256 hashes, never tokens. Bearer is accepted wherever the cookie is via `session.Store.WithBearer`; a Redis failure while checking a Bearer token is 500 (the cookie path still answers 401). Logout with Bearer revokes that login; password change keeps the caller's login (cookie or token) and revokes all others; reset revokes all (`session.Revokers`). `verify-otp` no longer returns `session_id` | Decided (Phase 1 contract). Update ADR-004 and OUT-16. No absolute login lifetime yet (a device that refreshes at least every 30 days stays signed in); suspension does not revoke tokens yet (no admin API) |
+| D31 | Account name | spec 03 `accounts` has no name column | Migration `000020`: nullable `accounts.full_name` (1-100 characters, CHECK). Required for new individual signups and not clearable for individuals (service layer, so pre-Phase-1 rows stay valid); optional for business. `display_name` (first word of full_name, else business legal name, else the email's local part) is computed, not stored. Names are trimmed; control characters are refused | Decided (Phase 1 contract). Add to spec 02/03 |
+| D32 | Email provider | `internal/email/ses` on the AWS SDK (§8) | `internal/email/smtp` (stdlib `net/smtp`): STARTTLS by default (refuses a server without it), implicit TLS, or plain text in development only; PLAIN auth; per-send timeout (`SMTP_TIMEOUT`, default 10 s) plus the caller's context; 5xx → permanent, 4xx/network → transient. Works with SES's SMTP endpoint, so no SDK dependency. Mailpit replaces maildev in docker-compose. Outside development `EMAIL_FROM` must be set | Decided. Bounce/complaint handling (`email_suppressions`) still needs SES/SNS and is not built |
+| D33 | OTP test phones | not in spec | `OTP_TEST_PHONES` (comma-separated E.164): those phones always get code `123456` and no SMS (store review, QA). Allowed in development and staging; config refuses it in production. Logged at warn on startup and on every code issued. The per-phone send budget still applies | Decided (Phase 1) |
+| D34 | Email links | spec 05 mails the reset/verification token | Emails link to the web app: `{WEB_BASE_URL}/reset/confirm?token=…` and `{WEB_BASE_URL}/verify-email?token=…` (that page calls `POST /me/email/verify`). `WEB_BASE_URL` defaults to `http://localhost:3000` in development and is required elsewhere (https in production) | Decided (Phase 1 contract) |
+| D35 | Consent `cookies_non_essential` | in the spec enum (03, 09) | Already in the `consent_type` enum since `000004`; Phase 1 accepts it at signup with placeholder v1.0 text | Open: replace the text once counsel signs off the cookie policy |
+| D36 | MSG91 request | spec 07: flow API | Reviewed against the v5 flow API without live credentials: `mobiles` now sent without the leading `+`; `type: "error"` answered with HTTP 200 is a failure (it used to count as sent); the request id is read from `message`; 429 → rate limited, 5xx/408 → transient, other 3xx/4xx → permanent; redirects are not followed (the `authkey` header would be forwarded); error text truncated; 10 s timeout plus the caller's context | Open: verify against the real API with staging credentials and DLT templates |
 
 These are **not** blockers; they are the reconciliation backlog. The rule stands: code and docs converge in the same PR.
 
@@ -677,6 +689,7 @@ Full register in [spec 12](./spec/12-open-items-and-roadmap.md). Highlights:
 
 | Date | Author | Change |
 |------|--------|--------|
+| 2026-12-21 | — | **Phase 1, accounts (`feature/P1-accounts`).** Migration `000020` (`accounts.full_name`); signup takes `full_name` (required for individuals) and the `cookies_non_essential` consent; `GET/PATCH /me` carry `full_name` and `display_name` (D31, D35); `GET /me` also returns `email_change_pending` and `pending_email` (contract addendum), PATCH reports a change started earlier too, and a verification mail that fails to send retires its token. Mobile token mode: `internal/auth/token` (opaque access/refresh tokens in Redis, hashes only, rotation, reuse detection), `X-Stampr-Client: mobile` on login/verify-otp, new `POST /auth/token/refresh`, Bearer accepted wherever the cookie is through the session middleware, Bearer logout, password change/reset revoke token logins too; `verify-otp` drops `session_id`; new error code `invalid_refresh_token` (D30, D21 re-checked). Email: `internal/email/smtp` (`EMAIL_PROVIDER=smtp`, `SMTP_*`), `WEB_BASE_URL` links in reset and verification mail, Mailpit in docker-compose (D32, D34). SMS: MSG91 adapter hardened (D36); `OTP_TEST_PHONES` (D33). Config fails closed on `WEB_BASE_URL`, `EMAIL_FROM`, `SMTP_TLS=none` and `OTP_TEST_PHONES` outside their environments. CORS allows `X-Stampr-Client`. `/auth/otp/resend` already answered `{otp_sent_at, resend_available_at}`; unchanged. |
 | 2026-12-21 | — | **C1, out-of-order payment events.** Migration `000016`: `payment_attempts` (one row per Razorpay payment id, status `failed`/`captured`, flag `refund_required`/`amount_mismatch`); `uq_payments_active_booking` replaced by `uq_payments_open_booking` (open orders only). New `state.Payment` machine. `RecordCapture`/`RecordFailure` replace `MarkCaptured`/`MarkFailed`: a late failure never overwrites a capture; a failed attempt keeps the order open and the booking in checkout; a capture on a cancelled/paid/re-priced booking is recorded and flagged for refund; on an unchanged rolled-back draft it pays it. D14, D15. |
 | 2026-12-21 | — | **C2, webhook retries.** Migration `000017`: `processing_attempts`, `last_attempted_at`; events stamped processed despite an error are re-opened. `processed_at` is set only on success; a failed run records `processing_error`, returns 5xx, and the redelivery is processed. Malformed payloads are recorded and acknowledged. D16. |
 | 2026-12-21 | — | **C3, booking edited while its order is created.** Order creation locks the booking (`FOR UPDATE`) and re-checks draft status, total and currency before saving (409 if changed; the gateway order is discarded). `ReplaceDraft` replaced by `UpdateDraft`, which locks the booking and requires `status = draft` and an unchanged `updated_at`. Concurrency tests cover both interleavings plus a stress loop. |

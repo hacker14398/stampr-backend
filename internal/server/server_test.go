@@ -118,6 +118,18 @@ func TestPreflight(t *testing.T) {
 		rr.Header().Get("Access-Control-Allow-Credentials") != "true" {
 		t.Fatalf("status %d headers %v", rr.Code, rr.Header())
 	}
+	// Phase 1: the login-mode header may be sent by the Expo web build.
+	if !strings.Contains(rr.Header().Get("Access-Control-Allow-Headers"), "X-Stampr-Client") {
+		t.Fatalf("allow-headers %q", rr.Header().Get("Access-Control-Allow-Headers"))
+	}
+}
+
+// The refresh route is mounted and validates its body before anything else.
+func TestTokenRefreshRouteMounted(t *testing.T) {
+	rr := do(newServer(t, "production"), http.MethodPost, "/api/v1/auth/token/refresh", strings.NewReader(`{}`), nil)
+	if rr.Code != http.StatusBadRequest || errorCode(t, rr) != "validation_failed" {
+		t.Fatalf("status %d body %s", rr.Code, rr.Body.String())
+	}
 }
 
 func TestJSONBodyLimit(t *testing.T) {

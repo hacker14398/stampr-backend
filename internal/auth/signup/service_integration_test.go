@@ -57,11 +57,13 @@ func TestSignupAndVerifyPhone(t *testing.T) {
 	phone := fmt.Sprintf("+9199%08d", time.Now().UnixNano()%1_0000_0000)
 	email := fmt.Sprintf("signup-%d@example.com", time.Now().UnixNano())
 
+	fullName := "  Asha Rani Verma "
 	result, err := svc.Signup(ctx, signup.Input{
 		AccountType:   domain.AccountTypeIndividual,
 		Email:         email,
 		Phone:         phone,
 		PlainPassword: "secret12",
+		FullName:      &fullName,
 		Consents: []signup.ConsentInput{
 			{Type: domain.ConsentTypeProcessing, Version: consent.VersionV1, Granted: true},
 			{Type: domain.ConsentTypeEmbassySharing, Version: consent.VersionV1, Granted: true},
@@ -88,6 +90,9 @@ func TestSignupAndVerifyPhone(t *testing.T) {
 	}
 	if account.PhoneVerifiedAt == nil {
 		t.Fatal("phone not verified")
+	}
+	if account.FullName == nil || *account.FullName != "Asha Rani Verma" || account.DisplayName() != "Asha" {
+		t.Fatalf("full name stored as %v, display name %q", account.FullName, account.DisplayName())
 	}
 
 	rows, err := consents.ListByAccount(ctx, account.ID)
@@ -143,11 +148,13 @@ func uniqueEmail(prefix string) string {
 }
 
 func signupInput(email, phone string) signup.Input {
+	name := "Test Person"
 	return signup.Input{
 		AccountType:   domain.AccountTypeIndividual,
 		Email:         email,
 		Phone:         phone,
 		PlainPassword: "secret12",
+		FullName:      &name,
 		Consents: []signup.ConsentInput{
 			{Type: domain.ConsentTypeProcessing, Version: consent.VersionV1, Granted: true},
 			{Type: domain.ConsentTypeEmbassySharing, Version: consent.VersionV1, Granted: true},

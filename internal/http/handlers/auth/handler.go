@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/itachi47/stampr-backend/internal/auth/session"
 	"github.com/itachi47/stampr-backend/internal/auth/signup"
+	"github.com/itachi47/stampr-backend/internal/auth/token"
 	"github.com/itachi47/stampr-backend/internal/domain"
 	"github.com/itachi47/stampr-backend/internal/http/apierr"
 	"github.com/itachi47/stampr-backend/internal/http/handlers"
@@ -45,6 +47,24 @@ type PasswordChangeService interface {
 	Confirm(ctx context.Context, accountID uuid.UUID, currentPassword, newPassword, otpCode, keepSessionID string) error
 }
 
+// TokenService issues, rotates and revokes the mobile apps' bearer tokens.
+// *token.Store satisfies it.
+type TokenService interface {
+	Issue(ctx context.Context, accountID uuid.UUID, ip, userAgent string) (*token.Pair, error)
+	Refresh(ctx context.Context, refreshToken string) (*token.Pair, error)
+	Revoke(ctx context.Context, loginID string) error
+}
+
+// ClientHeader selects the login mode: "mobile" makes verify-otp and login
+// return bearer tokens instead of setting the session cookie (Phase 1
+// contract §2).
+const ClientHeader = "X-Stampr-Client"
+
+// isMobile reports whether the request asked for token mode.
+func isMobile(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get(ClientHeader)), "mobile")
+}
+
 // Limits are the per-route request limits from spec §9.7 (H10). A nil limiter
 // means unlimited. OTP sends (signup, resend, password-change initiate) are
 // further capped per phone inside the OTP service.
@@ -53,6 +73,7 @@ type Limits struct {
 	VerifyOTP    ratelimit.Allower // POST /auth/verify-otp: 10 per hour per phone
 	ResetRequest ratelimit.Allower // POST /auth/password/reset/request: 3 per hour per IP+email
 	ResetConfirm ratelimit.Allower // POST /auth/password/reset/confirm: 5 per 15 min per IP
+	TokenRefresh ratelimit.Allower // POST /auth/token/refresh: 30 per minute per IP
 }
 
 // Deps are the handler's collaborators.
@@ -62,6 +83,7 @@ type Deps struct {
 	PasswordReset  PasswordResetService
 	PasswordChange PasswordChangeService
 	Sessions       *session.Store
+	Tokens         TokenService
 	Limits         Limits
 }
 
@@ -72,6 +94,7 @@ type Handler struct {
 	pwReset  PasswordResetService
 	pwChange PasswordChangeService
 	sessions *session.Store
+	tokens   TokenService
 	limits   Limits
 }
 
@@ -83,6 +106,7 @@ func NewHandler(d Deps) *Handler {
 		pwReset:  d.PasswordReset,
 		pwChange: d.PasswordChange,
 		sessions: d.Sessions,
+		tokens:   d.Tokens,
 		limits:   d.Limits,
 	}
 }
@@ -95,6 +119,7 @@ func (h *Handler) Routes() chi.Router {
 	r.Post("/otp/resend", h.ResendOTP)
 	r.Post("/login", h.Login)
 	r.Post("/logout", h.Logout)
+	r.Post("/token/refresh", h.RefreshToken)
 	r.Post("/password/reset/request", h.PasswordResetRequest)
 	r.Post("/password/reset/confirm", h.PasswordResetConfirm)
 
@@ -127,7 +152,7 @@ func (h *Handler) allow(w http.ResponseWriter, r *http.Request, lim ratelimit.Al
 }
 
 type consentDTO struct {
-	Type    string `json:"type" validate:"required,oneof=processing embassy_sharing marketing_email marketing_sms"`
+	Type    string `json:"type" validate:"required,oneof=processing embassy_sharing marketing_email marketing_sms cookies_non_essential"`
 	Version string `json:"version" validate:"required"`
 	Granted bool   `json:"granted"`
 }
@@ -137,6 +162,7 @@ type signupRequest struct {
 	Email             string       `json:"email" validate:"required,email"`
 	Phone             string       `json:"phone" validate:"required,e164"`
 	Password          string       `json:"password" validate:"required,min=8"`
+	FullName          *string      `json:"full_name"` // rules checked by the signup service
 	BusinessLegalName *string      `json:"business_legal_name"`
 	BusinessGSTIN     *string      `json:"business_gstin"`
 	BusinessPAN       *string      `json:"business_pan"`
@@ -178,6 +204,7 @@ func (h *Handler) Signup(w http.ResponseWriter, r *http.Request) {
 		Email:             req.Email,
 		Phone:             req.Phone,
 		PlainPassword:     req.Password,
+		FullName:          req.FullName,
 		BusinessLegalName: req.BusinessLegalName,
 		BusinessGSTIN:     req.BusinessGSTIN,
 		BusinessPAN:       req.BusinessPAN,
@@ -209,12 +236,51 @@ type verifyOTPRequest struct {
 }
 
 type verifyOTPResponse struct {
-	Verified  bool   `json:"verified"`
-	SessionID string `json:"session_id,omitempty"`
+	Verified bool `json:"verified"`
+	*tokenBody
+}
+
+// tokenBody is the token half of a mobile-mode response (contract §2). It is
+// embedded by pointer, so web responses (nil) carry none of these fields.
+type tokenBody struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int    `json:"expires_in"`
+}
+
+func newTokenBody(p *token.Pair) *tokenBody {
+	return &tokenBody{
+		AccessToken:  p.AccessToken,
+		RefreshToken: p.RefreshToken,
+		TokenType:    token.Type,
+		ExpiresIn:    int(p.ExpiresIn / time.Second),
+	}
+}
+
+// startLogin signs the account in after a successful verify-otp or login: a
+// token pair for a mobile client (returned, no cookie), otherwise the session
+// cookie (written to w, nil returned).
+func (h *Handler) startLogin(w http.ResponseWriter, r *http.Request, accountID uuid.UUID) (*tokenBody, error) {
+	if isMobile(r) {
+		if h.tokens == nil {
+			return nil, apierr.Internal(errors.New("token mode requested but no token service is wired"))
+		}
+		pair, err := h.tokens.Issue(r.Context(), accountID, session.ClientIP(r), r.UserAgent())
+		if err != nil {
+			return nil, err
+		}
+		return newTokenBody(pair), nil
+	}
+	if _, err := h.sessions.Create(r.Context(), w, accountID, session.ClientIP(r), r.UserAgent()); err != nil {
+		return nil, err
+	}
+	return nil, nil
 }
 
 // VerifyOTP handles POST /api/v1/auth/verify-otp (purpose signup): it marks
-// the phone verified and logs the account in.
+// the phone verified and logs the account in, with the session cookie or, for
+// X-Stampr-Client: mobile, a bearer token pair in the body.
 func (h *Handler) VerifyOTP(w http.ResponseWriter, r *http.Request) {
 	var req verifyOTPRequest
 	if err := handlers.DecodeAndValidate(r, &req); err != nil {
@@ -237,17 +303,14 @@ func (h *Handler) VerifyOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sess, err := h.sessions.Create(r.Context(), w, account.ID, session.ClientIP(r), r.UserAgent())
+	tokens, err := h.startLogin(w, r, account.ID)
 	if err != nil {
 		handlers.WriteError(w, r, err)
 		return
 	}
 	h.sessions.ClearSignupBinding(w)
 
-	response.WriteJSON(w, http.StatusOK, verifyOTPResponse{
-		Verified:  true,
-		SessionID: sess.ID,
-	})
+	response.WriteJSON(w, http.StatusOK, verifyOTPResponse{Verified: true, tokenBody: tokens})
 }
 
 type resendOTPRequest struct {
@@ -290,10 +353,12 @@ type loginResponse struct {
 	AccountID          string `json:"account_id"`
 	AccountType        string `json:"account_type"`
 	MustChangePassword bool   `json:"must_change_password"`
+	*tokenBody
 }
 
 // Login handles POST /api/v1/auth/login. Throttling (5 failures per 15 min per
-// email+IP and per email) lives in the login service.
+// email+IP and per email) lives in the login service. With X-Stampr-Client:
+// mobile the body also carries a bearer token pair and no cookie is set.
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	var req loginRequest
 	if err := handlers.DecodeAndValidate(r, &req); err != nil {
@@ -307,7 +372,8 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := h.sessions.Create(r.Context(), w, account.ID, session.ClientIP(r), r.UserAgent()); err != nil {
+	tokens, err := h.startLogin(w, r, account.ID)
+	if err != nil {
 		handlers.WriteError(w, r, err)
 		return
 	}
@@ -317,19 +383,61 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		AccountType: string(account.AccountType),
 		// No force-change mechanism in v1; always false until one exists.
 		MustChangePassword: false,
+		tokenBody:          tokens,
 	})
 }
 
-// Logout handles POST /api/v1/auth/logout. It is idempotent: a request without
-// a valid session still returns 204.
+// Logout handles POST /api/v1/auth/logout. With a bearer token it revokes that
+// login (its access and refresh tokens); with the cookie it deletes the
+// session and clears the cookie. It is idempotent: a request without a valid
+// login still returns 204.
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	if sess, ok := session.FromContext(r.Context()); ok {
-		if err := h.sessions.Delete(r.Context(), sess.ID, w); err != nil {
+		var err error
+		if sess.IsBearer() {
+			err = h.tokens.Revoke(r.Context(), sess.ID)
+		} else {
+			err = h.sessions.Delete(r.Context(), sess.ID, w)
+		}
+		if err != nil {
 			handlers.WriteError(w, r, err)
 			return
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+type refreshTokenRequest struct {
+	RefreshToken string `json:"refresh_token" validate:"required"`
+}
+
+// RefreshToken handles POST /api/v1/auth/token/refresh (contract §3): it
+// exchanges a refresh token for a new pair and retires the old one. Unknown,
+// expired, retired or revoked tokens get 401 invalid_refresh_token; a retired
+// token presented again also revokes its whole login. Limited per IP.
+func (h *Handler) RefreshToken(w http.ResponseWriter, r *http.Request) {
+	var req refreshTokenRequest
+	if err := handlers.DecodeAndValidate(r, &req); err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
+	if !h.allow(w, r, h.limits.TokenRefresh, session.ClientIP(r)) {
+		return
+	}
+	pair, err := h.tokens.Refresh(r.Context(), req.RefreshToken)
+	if err != nil {
+		if errors.Is(err, token.ErrReused) && pair != nil {
+			observability.LoggerFrom(r.Context()).Warn("refresh token reused; login revoked",
+				"account_id", pair.AccountID.String(), "login_id", pair.LoginID)
+		}
+		if errors.Is(err, token.ErrInvalid) {
+			handlers.WriteAPIError(w, r, apierr.InvalidRefreshToken(""))
+			return
+		}
+		handlers.WriteError(w, r, err)
+		return
+	}
+	response.WriteJSON(w, http.StatusOK, newTokenBody(pair))
 }
 
 type passwordResetRequestRequest struct {

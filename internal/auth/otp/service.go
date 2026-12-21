@@ -17,6 +17,7 @@ import (
 	"github.com/itachi47/stampr-backend/internal/domain"
 	"github.com/itachi47/stampr-backend/internal/http/apierr"
 	"github.com/itachi47/stampr-backend/internal/notify/template"
+	"github.com/itachi47/stampr-backend/internal/observability"
 	"github.com/itachi47/stampr-backend/internal/ratelimit"
 	"github.com/itachi47/stampr-backend/internal/repo"
 	"github.com/itachi47/stampr-backend/internal/sms"
@@ -34,14 +35,19 @@ const (
 	// MaxSendsPerHour caps OTP sends per phone and purpose (plan Phase 1: at
 	// most 5 per phone per hour). Shared by signup, resend and password change.
 	MaxSendsPerHour = 5
+
+	// TestCode is the fixed code for phones on the OTP_TEST_PHONES allow-list
+	// (development and staging only).
+	TestCode = "123456"
 )
 
 // Service issues and verifies phone OTPs.
 type Service struct {
-	repo   repo.OTPRepo
-	sms    sms.Provider
-	ttl    time.Duration
-	budget ratelimit.Allower
+	repo       repo.OTPRepo
+	sms        sms.Provider
+	ttl        time.Duration
+	budget     ratelimit.Allower
+	testPhones map[string]struct{}
 }
 
 // NewService returns an OTP service wired with storage and an SMS adapter.
@@ -65,6 +71,26 @@ func (s *Service) WithSendBudget(b ratelimit.Allower) *Service {
 	return s
 }
 
+// WithTestPhones sets the OTP_TEST_PHONES allow-list: for these E.164 numbers
+// the code is always TestCode and no SMS is sent (store-review and QA
+// accounts). Config refuses the list in production. It returns s for chaining.
+func (s *Service) WithTestPhones(phones []string) *Service {
+	if len(phones) == 0 {
+		return s
+	}
+	s.testPhones = make(map[string]struct{}, len(phones))
+	for _, p := range phones {
+		s.testPhones[p] = struct{}{}
+	}
+	return s
+}
+
+// isTestPhone reports whether phone is on the OTP_TEST_PHONES allow-list.
+func (s *Service) isTestPhone(phone string) bool {
+	_, ok := s.testPhones[phone]
+	return ok
+}
+
 // Reserve takes one send from the phone's budget for purpose, or returns a 429
 // rate_limited error with Retry-After. Callers reserve before any side effect,
 // and for unauthenticated routes before looking the phone up, so the answer
@@ -82,11 +108,16 @@ func (s *Service) Reserve(ctx context.Context, phone string, purpose domain.OTPP
 }
 
 // Issue invalidates any prior active OTP for the phone+purpose, stores a new
-// hashed code, and sends it via the configured SMS provider.
+// hashed code, and sends it via the configured SMS provider. A phone on the
+// OTP_TEST_PHONES allow-list gets TestCode and no SMS.
 func (s *Service) Issue(ctx context.Context, phone string, purpose domain.OTPPurpose, accountID *uuid.UUID) error {
-	code, err := generateCode()
-	if err != nil {
-		return fmt.Errorf("generate otp: %w", err)
+	testPhone := s.isTestPhone(phone)
+	code := TestCode
+	if !testPhone {
+		var err error
+		if code, err = generateCode(); err != nil {
+			return fmt.Errorf("generate otp: %w", err)
+		}
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(code), bcryptCost)
 	if err != nil {
@@ -108,6 +139,12 @@ func (s *Service) Issue(ctx context.Context, phone string, purpose domain.OTPPur
 	}
 	if err := s.repo.Create(ctx, row); err != nil {
 		return err
+	}
+
+	if testPhone {
+		observability.LoggerFrom(ctx).Warn("OTP_TEST_PHONES: fixed test code issued, no SMS sent",
+			"phone_last4", last4(phone), "purpose", string(purpose))
+		return nil
 	}
 
 	tmpl, err := otpTemplateKey(purpose)
@@ -166,6 +203,14 @@ func (s *Service) VerifyAndConsume(ctx context.Context, phone string, purpose do
 		return nil, err
 	}
 	return row, nil
+}
+
+// last4 is the loggable tail of a phone number.
+func last4(phone string) string {
+	if len(phone) <= 4 {
+		return phone
+	}
+	return phone[len(phone)-4:]
 }
 
 func generateCode() (string, error) {

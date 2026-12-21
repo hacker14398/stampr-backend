@@ -14,6 +14,7 @@ import (
 	"github.com/itachi47/stampr-backend/internal/auth/passwordreset"
 	"github.com/itachi47/stampr-backend/internal/auth/session"
 	"github.com/itachi47/stampr-backend/internal/auth/signup"
+	"github.com/itachi47/stampr-backend/internal/auth/token"
 	"github.com/itachi47/stampr-backend/internal/config"
 	"github.com/itachi47/stampr-backend/internal/email"
 	authhandler "github.com/itachi47/stampr-backend/internal/http/handlers/auth"
@@ -28,12 +29,14 @@ const (
 	verifyOTPPerPhonePerHr  = 10
 	resetRequestPerHour     = 3
 	resetConfirmPer15Min    = 5
+	tokenRefreshPerIPPerMin = 30
 	rateLimitKeyPrefix      = "ratelimit:"
 	otpSendBudgetKeyPrefix  = "ratelimit:otp-send:"
 	loginPerIPKeyPrefix     = "ratelimit:login:fail:"
 	loginPerEmailKeyPrefix  = "ratelimit:login:email:"
 	rateLimitWindowHour     = time.Hour
 	rateLimitWindow15Minute = 15 * time.Minute
+	rateLimitWindowMinute   = time.Minute
 )
 
 // AuthLimits builds the per-route limiters, or no-op limiters when
@@ -43,6 +46,7 @@ func AuthLimits(cfg *config.Config, rdb redis.Scripter) authhandler.Limits {
 		return authhandler.Limits{
 			Signup: ratelimit.Unlimited{}, VerifyOTP: ratelimit.Unlimited{},
 			ResetRequest: ratelimit.Unlimited{}, ResetConfirm: ratelimit.Unlimited{},
+			TokenRefresh: ratelimit.Unlimited{},
 		}
 	}
 	return authhandler.Limits{
@@ -50,6 +54,7 @@ func AuthLimits(cfg *config.Config, rdb redis.Scripter) authhandler.Limits {
 		VerifyOTP:    ratelimit.NewWindowLimiter(rdb, rateLimitKeyPrefix+"verify-otp:phone:", verifyOTPPerPhonePerHr, rateLimitWindowHour),
 		ResetRequest: ratelimit.NewWindowLimiter(rdb, rateLimitKeyPrefix+"reset-request:ip-email:", resetRequestPerHour, rateLimitWindowHour),
 		ResetConfirm: ratelimit.NewWindowLimiter(rdb, rateLimitKeyPrefix+"reset-confirm:ip:", resetConfirmPer15Min, rateLimitWindow15Minute),
+		TokenRefresh: ratelimit.NewWindowLimiter(rdb, rateLimitKeyPrefix+"token-refresh:ip:", tokenRefreshPerIPPerMin, rateLimitWindowMinute),
 	}
 }
 
@@ -63,8 +68,10 @@ func OTPSendBudget(cfg *config.Config, rdb redis.Scripter) ratelimit.Allower {
 }
 
 // AuthHandler wires auth HTTP routes and their dependencies. bg runs the work
-// that must not delay or shape the response (reset mail, OTP resend).
-func AuthHandler(cfg *config.Config, log *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store, bg async.Dispatcher) (*authhandler.Handler, error) {
+// that must not delay or shape the response (reset mail, OTP resend). tokens
+// is the mobile apps' bearer token store; password change and reset revoke
+// its logins along with the web sessions.
+func AuthHandler(cfg *config.Config, log *slog.Logger, pool *pgxpool.Pool, rdb *redis.Client, sessions *session.Store, tokens *token.Store, bg async.Dispatcher) (*authhandler.Handler, error) {
 	sms, err := SMSProvider(cfg, log)
 	if err != nil {
 		return nil, err
@@ -77,7 +84,13 @@ func AuthHandler(cfg *config.Config, log *slog.Logger, pool *pgxpool.Pool, rdb *
 	accounts := postgres.NewAccountRepo(pool)
 	otpRepo := postgres.NewOTPRepo(pool)
 	resetTokens := postgres.NewPasswordResetTokenRepo(pool)
-	otpSvc := otp.NewService(otpRepo, sms).WithSendBudget(OTPSendBudget(cfg, rdb))
+	otpSvc := otp.NewService(otpRepo, sms).
+		WithSendBudget(OTPSendBudget(cfg, rdb)).
+		WithTestPhones(cfg.OTPTestPhones)
+	if len(cfg.OTPTestPhones) > 0 {
+		log.Warn("OTP_TEST_PHONES is set: these numbers get the fixed code 123456 and no SMS; never use in production",
+			"count", len(cfg.OTPTestPhones), "phones", cfg.OTPTestPhones) // env is already on the logger
+	}
 	signupSvc := signup.NewService(accounts, accounts, otpSvc).WithDispatcher(bg)
 
 	// The login lockout is a security control, not a convenience limit, so it
@@ -87,8 +100,11 @@ func AuthHandler(cfg *config.Config, log *slog.Logger, pool *pgxpool.Pool, rdb *
 		ratelimit.NewFailureLimiter(rdb, loginPerEmailKeyPrefix, login.MaxFailures, login.Window),
 	)
 
-	pwResetSvc := passwordreset.NewService(accounts, resetTokens, mailer, sessions, email.Address(cfg.EmailFrom)).WithDispatcher(bg)
-	pwChangeSvc := passwordchange.NewService(accounts, otpSvc, sessions)
+	// A password change or reset signs the account out of the web and of
+	// every mobile device (Phase 1).
+	logins := session.Revokers{sessions, tokens}
+	pwResetSvc := passwordreset.NewService(accounts, resetTokens, mailer, logins, email.Address(cfg.EmailFrom), WebLinks(cfg)).WithDispatcher(bg)
+	pwChangeSvc := passwordchange.NewService(accounts, otpSvc, logins)
 
 	return authhandler.NewHandler(authhandler.Deps{
 		Signup:         signupSvc,
@@ -96,6 +112,7 @@ func AuthHandler(cfg *config.Config, log *slog.Logger, pool *pgxpool.Pool, rdb *
 		PasswordReset:  pwResetSvc,
 		PasswordChange: pwChangeSvc,
 		Sessions:       sessions,
+		Tokens:         tokens,
 		Limits:         AuthLimits(cfg, rdb),
 	}), nil
 }

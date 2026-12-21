@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // env returns a getenv over base with overrides applied ("" deletes a key).
@@ -37,7 +38,12 @@ var prodEnv = map[string]string{
 	"BLIND_INDEX_KEY":         "0123456789abcdef0123456789abcdef-blind",
 	"SMS_PROVIDER":            "msg91",
 	"MSG91_AUTH_KEY":          "key",
-	"EMAIL_PROVIDER":          "ses",
+	"EMAIL_PROVIDER":          "smtp",
+	"SMTP_HOST":               "email-smtp.ap-south-1.amazonaws.com",
+	"SMTP_USERNAME":           "smtp-user",
+	"SMTP_PASSWORD":           "smtp-password",
+	"EMAIL_FROM":              "Stampr <no-reply@stampr.in>",
+	"WEB_BASE_URL":            "https://stampr.in",
 	"STORAGE_PROVIDER":        "s3",
 	"SCAN_PROVIDER":           "clamav",
 	"PAYMENT_PROVIDER":        "razorpay",
@@ -116,6 +122,22 @@ func TestLoadRefusesUnsafeOutsideDevelopment(t *testing.T) {
 		{"bad proxy CIDR", prodEnv, []string{"TRUSTED_PROXY_CIDRS", "10.0.0.0/33"}, "TRUSTED_PROXY_CIDRS"},
 		{"staging fake sms without flag", prodEnv, []string{"ENV", "staging", "SMS_PROVIDER", "fake"}, "SMS_PROVIDER=fake"},
 		{"wildcard CORS in development", devEnv, []string{"CORS_ALLOWED_ORIGINS", "*"}, "wildcards are not allowed"},
+		// Phase 1: email, links and OTP test phones.
+		{"unknown email provider", prodEnv, []string{"EMAIL_PROVIDER", "ses"}, "EMAIL_PROVIDER (\"ses\"; want fake or smtp)"},
+		{"smtp without host", prodEnv, []string{"SMTP_HOST", ""}, "SMTP_HOST (required when EMAIL_PROVIDER=smtp)"},
+		{"smtp bad port", prodEnv, []string{"SMTP_PORT", "70000"}, "SMTP_PORT"},
+		{"smtp bad tls mode", prodEnv, []string{"SMTP_TLS", "maybe"}, "SMTP_TLS (want starttls, tls or none)"},
+		{"smtp username without password", prodEnv, []string{"SMTP_PASSWORD", ""}, "set both or neither"},
+		{"smtp without TLS outside development", prodEnv, []string{"SMTP_TLS", "none"}, "SMTP_TLS=none"},
+		{"smtp without TLS in staging", prodEnv, []string{"ENV", "staging", "SMTP_TLS", "none"}, "SMTP_TLS=none"},
+		{"email from not set", prodEnv, []string{"EMAIL_FROM", ""}, "missing required env vars: EMAIL_FROM"},
+		{"email from not an address", prodEnv, []string{"EMAIL_FROM", "not an address"}, "EMAIL_FROM (not an email address)"},
+		{"web base url not set", prodEnv, []string{"WEB_BASE_URL", ""}, "missing required env vars: WEB_BASE_URL"},
+		{"web base url not absolute", prodEnv, []string{"WEB_BASE_URL", "stampr.in"}, "WEB_BASE_URL"},
+		{"web base url http in production", prodEnv, []string{"WEB_BASE_URL", "http://stampr.in"}, "production links must be https"},
+		{"web base url with query", prodEnv, []string{"WEB_BASE_URL", "https://stampr.in/?a=1"}, "no query"},
+		{"otp test phones in production", prodEnv, []string{"OTP_TEST_PHONES", "+919999900001"}, "OTP_TEST_PHONES is allowed only in development and staging"},
+		{"otp test phone not E.164", devEnv, []string{"OTP_TEST_PHONES", "+919999900001,9999900002"}, "OTP_TEST_PHONES (\"9999900002\" is not an E.164 number)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -139,7 +161,7 @@ func TestLoadStagingAllowsFakeSMSWithFlag(t *testing.T) {
 }
 
 func TestLoadProvidersDoNotDefaultToFakeOutsideDevelopment(t *testing.T) {
-	base := env(prodEnv, "SMS_PROVIDER", "", "STORAGE_PROVIDER", "", "SCAN_PROVIDER", "", "PAYMENT_PROVIDER", "", "EMAIL_PROVIDER", "ses")
+	base := env(prodEnv, "SMS_PROVIDER", "", "STORAGE_PROVIDER", "", "SCAN_PROVIDER", "", "PAYMENT_PROVIDER", "")
 	cfg, err := load(base)
 	if err != nil {
 		t.Fatal(err)
@@ -158,5 +180,43 @@ func TestLoadTrustedProxies(t *testing.T) {
 	}
 	if len(cfg.TrustedProxyCIDRs) != 2 {
 		t.Fatalf("got %v", cfg.TrustedProxyCIDRs)
+	}
+}
+
+func TestLoadPhase1Defaults(t *testing.T) {
+	cfg, err := load(env(devEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.WebBaseURL != "http://localhost:3000" || cfg.EmailFrom != "no-reply@example.com" || len(cfg.OTPTestPhones) != 0 {
+		t.Fatalf("dev defaults: web %q from %q test phones %v", cfg.WebBaseURL, cfg.EmailFrom, cfg.OTPTestPhones)
+	}
+
+	// Mailpit locally: SMTP without TLS or credentials is fine in development.
+	cfg, err = load(env(devEnv, "EMAIL_PROVIDER", "smtp", "SMTP_HOST", "localhost", "SMTP_PORT", "1025", "SMTP_TLS", "none",
+		"WEB_BASE_URL", "http://localhost:3000/"))
+	if err != nil {
+		t.Fatalf("mailpit config refused: %v", err)
+	}
+	if cfg.SMTPPort != 1025 || cfg.SMTPTLS != "none" || cfg.SMTPTimeout != 10*time.Second || cfg.WebBaseURL != "http://localhost:3000" {
+		t.Fatalf("smtp config %+v", cfg)
+	}
+
+	cfg, err = load(env(prodEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SMTPPort != 587 || cfg.SMTPTLS != "starttls" || cfg.WebBaseURL != "https://stampr.in" {
+		t.Fatalf("production smtp defaults %+v", cfg)
+	}
+}
+
+func TestLoadOTPTestPhonesInStaging(t *testing.T) {
+	cfg, err := load(env(prodEnv, "ENV", "staging", "OTP_TEST_PHONES", " +919999900001, +919999900002 "))
+	if err != nil {
+		t.Fatalf("staging test phones refused: %v", err)
+	}
+	if len(cfg.OTPTestPhones) != 2 || cfg.OTPTestPhones[1] != "+919999900002" {
+		t.Fatalf("test phones %v", cfg.OTPTestPhones)
 	}
 }

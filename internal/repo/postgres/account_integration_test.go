@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,6 +118,47 @@ func TestAccountRepo_CRUD(t *testing.T) {
 
 	// Missing id -> not found.
 	if _, err := r.GetByID(ctx, uuid.New()); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("missing id: got %v, want ErrNotFound", err)
+	}
+}
+
+// Phase 1: full_name is stored at create, read back, replaced and cleared by
+// a targeted write, and the database refuses an empty or over-long name.
+func TestAccountRepo_FullName(t *testing.T) {
+	r := postgres.NewAccountRepo(newTestPool(t))
+	ctx := context.Background()
+
+	name := "Asha Verma"
+	acc := uniqueIndividual()
+	acc.FullName = &name
+	if err := r.Create(ctx, acc); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	got, err := r.GetByID(ctx, acc.ID)
+	if err != nil || got.FullName == nil || *got.FullName != name {
+		t.Fatalf("full name after create: %v / %v", got, err)
+	}
+
+	renamed := "Asha R. Verma"
+	if err := r.UpdateFullName(ctx, acc.ID, &renamed); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if got, _ := r.GetByEmail(ctx, acc.Email); got.FullName == nil || *got.FullName != renamed {
+		t.Fatalf("full name after update: %v", got.FullName)
+	}
+	if err := r.UpdateFullName(ctx, acc.ID, nil); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	if got, _ := r.GetByPhone(ctx, acc.Phone); got.FullName != nil {
+		t.Fatalf("full name after clear: %q", *got.FullName)
+	}
+
+	for _, bad := range []string{"", strings.Repeat("x", 101)} {
+		if err := r.UpdateFullName(ctx, acc.ID, &bad); err == nil {
+			t.Errorf("database accepted full_name of %d characters", len(bad))
+		}
+	}
+	if err := r.UpdateFullName(ctx, uuid.New(), &name); !errors.Is(err, repo.ErrNotFound) {
 		t.Errorf("missing id: got %v, want ErrNotFound", err)
 	}
 }

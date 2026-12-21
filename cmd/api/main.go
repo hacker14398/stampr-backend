@@ -78,13 +78,17 @@ func run(cfg *config.Config, logger *slog.Logger) error {
 	}
 	defer func() { _ = rdb.Close() }()
 
-	sessions := wiring.UserSessionStore(cfg, rdb)
+	// Web logins use the session cookie, mobile logins bearer tokens; the
+	// session middleware accepts both and puts the same account context on
+	// the request.
+	tokens := wiring.BearerTokenStore(rdb)
+	sessions := wiring.UserSessionStore(cfg, rdb, tokens)
 
 	// Post-response work (password-reset mail, OTP resend) runs here until the
 	// worker lands; drained on shutdown below.
 	background := async.NewRunner()
 
-	auth, err := wiring.AuthHandler(cfg, logger, pool, rdb, sessions, background)
+	auth, err := wiring.AuthHandler(cfg, logger, pool, rdb, sessions, tokens, background)
 	if err != nil {
 		return fmt.Errorf("auth wiring: %w", err)
 	}

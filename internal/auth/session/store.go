@@ -25,6 +25,22 @@ type Store struct {
 	ttl    time.Duration
 	cookie CookieConfig
 	secret string
+	bearer BearerAuthenticator // nil: Authorization: Bearer is not accepted
+}
+
+// BearerAuthenticator resolves a bearer access token to the login it belongs
+// to. It returns ErrNotFound for an unknown, expired or revoked token and any
+// other error for an infrastructure failure. *token.Store satisfies it.
+type BearerAuthenticator interface {
+	Authenticate(ctx context.Context, accessToken string) (*Session, error)
+}
+
+// WithBearer makes Load and RequireAuth accept Authorization: Bearer access
+// tokens, resolved by b, wherever the session cookie is accepted. It returns
+// s for chaining.
+func (s *Store) WithBearer(b BearerAuthenticator) *Store {
+	s.bearer = b
+	return s
 }
 
 // Config configures the session store.
@@ -64,6 +80,7 @@ func (s *Store) Create(ctx context.Context, w http.ResponseWriter, accountID uui
 		LastSeenAt: now,
 		IPAddress:  ip,
 		UserAgent:  userAgent,
+		Mode:       ModeCookie,
 	}
 	if err := s.save(ctx, sess); err != nil {
 		return nil, err
@@ -204,6 +221,7 @@ func (s *Store) load(ctx context.Context, id string) (*Session, error) {
 	if err := json.Unmarshal(raw, &sess); err != nil {
 		return nil, fmt.Errorf("decode session: %w", err)
 	}
+	sess.Mode = ModeCookie
 	return &sess, nil
 }
 

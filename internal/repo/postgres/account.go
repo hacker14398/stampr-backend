@@ -38,7 +38,7 @@ func NewAccountRepo(pool *pgxpool.Pool) *AccountRepo {
 // without any pgx type registration.
 const accountColumns = `
 	id::text, account_type, email::text, phone, password_hash,
-	email_verified_at, phone_verified_at, status,
+	email_verified_at, phone_verified_at, status, full_name,
 	business_legal_name, business_gstin, business_pan, business_address,
 	last_login_at, created_at, updated_at`
 
@@ -65,14 +65,16 @@ func insertAccount(ctx context.Context, q rowQuerier, a *domain.Account) error {
 	const stmt = `
 		INSERT INTO accounts (
 			account_type, email, phone, password_hash, status,
-			business_legal_name, business_gstin, business_pan, business_address
-		) VALUES ($1::account_type, $2, $3, $4, $5::account_status, $6, $7, $8, $9::jsonb)
+			business_legal_name, business_gstin, business_pan, business_address,
+			full_name
+		) VALUES ($1::account_type, $2, $3, $4, $5::account_status, $6, $7, $8, $9::jsonb, $10)
 		RETURNING id::text, created_at, updated_at`
 
 	var idStr string
 	err = q.QueryRow(ctx, stmt,
 		string(a.AccountType), a.Email, a.Phone, a.PasswordHash, string(a.Status),
 		a.BusinessLegalName, a.BusinessGSTIN, a.BusinessPAN, addr,
+		a.FullName,
 	).Scan(&idStr, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		return mapWriteErr(err)
@@ -133,6 +135,11 @@ func (r *AccountRepo) UpdateBusinessAddress(ctx context.Context, id uuid.UUID, a
 		return err
 	}
 	return r.execOne(ctx, `UPDATE accounts SET business_address = $2::jsonb WHERE id = $1::uuid`, id.String(), raw)
+}
+
+// UpdateFullName replaces full_name (nil clears it) and nothing else.
+func (r *AccountRepo) UpdateFullName(ctx context.Context, id uuid.UUID, fullName *string) error {
+	return r.execOne(ctx, `UPDATE accounts SET full_name = $2 WHERE id = $1::uuid`, id.String(), fullName)
 }
 
 // execOne runs a single-row UPDATE and maps "no row" to ErrNotFound and a
@@ -205,7 +212,7 @@ func scanAccount(row pgx.Row) (*domain.Account, error) {
 	)
 	err := row.Scan(
 		&idStr, &acctType, &a.Email, &a.Phone, &a.PasswordHash,
-		&a.EmailVerifiedAt, &a.PhoneVerifiedAt, &status,
+		&a.EmailVerifiedAt, &a.PhoneVerifiedAt, &status, &a.FullName,
 		&a.BusinessLegalName, &a.BusinessGSTIN, &a.BusinessPAN, &addrRaw,
 		&a.LastLoginAt, &a.CreatedAt, &a.UpdatedAt,
 	)

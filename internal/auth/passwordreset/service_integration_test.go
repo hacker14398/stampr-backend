@@ -25,9 +25,12 @@ import (
 	emailfake "github.com/itachi47/stampr-backend/internal/email/fake"
 	"github.com/itachi47/stampr-backend/internal/http/apierr"
 	"github.com/itachi47/stampr-backend/internal/repo/postgres"
+	"github.com/itachi47/stampr-backend/internal/weblink"
 )
 
 const oldPassword = "supersecret123"
+
+var links = weblink.New("https://app.stampr.test/")
 
 func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
@@ -75,10 +78,11 @@ func makeAccount(t *testing.T, ctx context.Context, accounts *postgres.AccountRe
 	return a
 }
 
-// tokenFromEmail extracts the reset token the service embedded in the body.
+// tokenFromEmail extracts the token from the reset link in the body
+// (contract §7: {WEB_BASE_URL}/reset/confirm?token=<token>).
 func tokenFromEmail(t *testing.T, msg email.Message) string {
 	t.Helper()
-	const marker = "password: "
+	const marker = "https://app.stampr.test/reset/confirm?token="
 	i := strings.Index(msg.Text, marker)
 	if i < 0 {
 		t.Fatalf("token marker not found in email body: %q", msg.Text)
@@ -94,7 +98,7 @@ func TestResetRequestAndConfirm(t *testing.T) {
 	tokens := postgres.NewPasswordResetTokenRepo(pool)
 	sessions := testSessions(t)
 	mailer := emailfake.New(slog.Default())
-	svc := passwordreset.NewService(accounts, tokens, mailer, sessions, "no-reply@example.com")
+	svc := passwordreset.NewService(accounts, tokens, mailer, sessions, "no-reply@example.com", links)
 
 	acc := makeAccount(t, ctx, accounts)
 	sess, err := sessions.Create(ctx, httptest.NewRecorder(), acc.ID, "1.1.1.1", "ua")
@@ -140,7 +144,7 @@ func TestResetRequestUnknownEmailIsNoop(t *testing.T) {
 	tokens := postgres.NewPasswordResetTokenRepo(pool)
 	sessions := testSessions(t)
 	mailer := emailfake.New(slog.Default())
-	svc := passwordreset.NewService(accounts, tokens, mailer, sessions, "no-reply@example.com")
+	svc := passwordreset.NewService(accounts, tokens, mailer, sessions, "no-reply@example.com", links)
 
 	addr := fmt.Sprintf("nobody-%d@example.com", time.Now().UnixNano())
 	if err := svc.Request(ctx, addr); err != nil {
@@ -158,7 +162,7 @@ func TestResetConfirmInvalidToken(t *testing.T) {
 	tokens := postgres.NewPasswordResetTokenRepo(pool)
 	sessions := testSessions(t)
 	mailer := emailfake.New(slog.Default())
-	svc := passwordreset.NewService(accounts, tokens, mailer, sessions, "no-reply@example.com")
+	svc := passwordreset.NewService(accounts, tokens, mailer, sessions, "no-reply@example.com", links)
 
 	if err := svc.Confirm(ctx, "not-a-real-token", "newsecret123"); !apierr.Is(err, apierr.CodeValidationFailed) {
 		t.Fatalf("want validation_failed, got %v", err)
@@ -186,7 +190,7 @@ func TestResetRequestRespondsBeforeMailing(t *testing.T) {
 	acc := makeAccount(t, ctx, accounts)
 	mailer := blockingMailer{Provider: emailfake.New(slog.Default()), release: make(chan struct{})}
 	runner := async.NewRunner()
-	svc := passwordreset.NewService(accounts, postgres.NewPasswordResetTokenRepo(pool), mailer, testSessions(t), "no-reply@example.com").
+	svc := passwordreset.NewService(accounts, postgres.NewPasswordResetTokenRepo(pool), mailer, testSessions(t), "no-reply@example.com", links).
 		WithDispatcher(runner)
 
 	done := make(chan error, 1)

@@ -57,6 +57,10 @@ func (f *fakeAccounts) UpdateEmail(context.Context, uuid.UUID, string, time.Time
 	f.otherWrites++
 	return nil
 }
+func (f *fakeAccounts) UpdateFullName(context.Context, uuid.UUID, *string) error {
+	f.otherWrites++
+	return nil
+}
 func (f *fakeAccounts) UpdateBusinessAddress(context.Context, uuid.UUID, map[string]any) error {
 	f.otherWrites++
 	return nil

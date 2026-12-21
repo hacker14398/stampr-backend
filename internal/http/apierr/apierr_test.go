@@ -59,6 +59,7 @@ func TestCanonicalCodeStatuses(t *testing.T) {
 	}{
 		{apierr.CodeValidationFailed, http.StatusBadRequest},
 		{apierr.CodeUnauthenticated, http.StatusUnauthorized},
+		{apierr.CodeInvalidRefreshToken, http.StatusUnauthorized},
 		{apierr.CodeForbidden, http.StatusForbidden},
 		{apierr.CodeOriginNotAllowed, http.StatusForbidden},
 		{apierr.CodeNotFound, http.StatusNotFound},
@@ -73,6 +74,14 @@ func TestCanonicalCodeStatuses(t *testing.T) {
 		err := &apierr.Error{Code: tc.code, Message: "x", Status: tc.status}
 		apierr.AssertCodeStatus(err.Code, err.Status)
 	}
+}
+
+func TestInvalidRefreshToken(t *testing.T) {
+	e := apierr.InvalidRefreshToken("")
+	if e.Status != http.StatusUnauthorized || e.Code != apierr.CodeInvalidRefreshToken || e.Message == "" {
+		t.Fatalf("invalid_refresh_token: %+v", e)
+	}
+	apierr.AssertCodeStatus(e.Code, e.Status)
 }
 
 func TestOriginNotAllowedAndMethodNotAllowed(t *testing.T) {

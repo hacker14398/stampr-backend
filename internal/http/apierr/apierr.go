@@ -17,7 +17,10 @@ type Code string
 const (
 	CodeValidationFailed Code = "validation_failed"
 	CodeUnauthenticated  Code = "unauthenticated"
-	CodeForbidden        Code = "forbidden"
+	// CodeInvalidRefreshToken is a 401 from POST /auth/token/refresh for a
+	// refresh token that is unknown, expired, retired or revoked.
+	CodeInvalidRefreshToken Code = "invalid_refresh_token"
+	CodeForbidden           Code = "forbidden"
 	// CodeOriginNotAllowed is a 403 for a browser request whose Origin (or
 	// Referer) is not on the CORS allow-list: a CSRF rejection, or a CORS
 	// preflight from an unknown site.
@@ -84,6 +87,14 @@ func Unauthenticated(message string) *Error {
 		message = "authentication required"
 	}
 	return &Error{Code: CodeUnauthenticated, Message: message, Status: http.StatusUnauthorized}
+}
+
+// InvalidRefreshToken returns a 401 invalid_refresh_token (token refresh).
+func InvalidRefreshToken(message string) *Error {
+	if message == "" {
+		message = "refresh token is invalid, expired or revoked"
+	}
+	return &Error{Code: CodeInvalidRefreshToken, Message: message, Status: http.StatusUnauthorized}
 }
 
 // Forbidden returns a 403.
@@ -240,7 +251,7 @@ func expectedStatus(code Code) (int, bool) {
 	switch code {
 	case CodeValidationFailed:
 		return http.StatusBadRequest, true
-	case CodeUnauthenticated:
+	case CodeUnauthenticated, CodeInvalidRefreshToken:
 		return http.StatusUnauthorized, true
 	case CodeForbidden, CodeOriginNotAllowed:
 		return http.StatusForbidden, true

@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,10 +36,13 @@ type ConsentInput struct {
 
 // Input is everything needed to register a new account.
 type Input struct {
-	AccountType       domain.AccountType
-	Email             string
-	Phone             string
-	PlainPassword     string
+	AccountType   domain.AccountType
+	Email         string
+	Phone         string
+	PlainPassword string
+	// FullName is required for individual accounts and optional for business
+	// ones (Phase 1 contract §1). It is trimmed before it is stored.
+	FullName          *string
 	BusinessLegalName *string
 	BusinessGSTIN     *string
 	BusinessPAN       *string
@@ -103,6 +107,10 @@ func (s *Service) Signup(ctx context.Context, in Input) (*Result, error) {
 	if err := validateBusinessFields(in); err != nil {
 		return nil, err
 	}
+	fullName, err := normalizeSignupFullName(in.AccountType, in.FullName)
+	if err != nil {
+		return nil, err
+	}
 
 	grants, versions, err := parseConsents(in.Consents)
 	if err != nil {
@@ -134,6 +142,7 @@ func (s *Service) Signup(ctx context.Context, in Input) (*Result, error) {
 		Phone:             in.Phone,
 		PasswordHash:      hash,
 		Status:            domain.AccountStatusActive,
+		FullName:          fullName,
 		BusinessLegalName: in.BusinessLegalName,
 		BusinessGSTIN:     in.BusinessGSTIN,
 		BusinessPAN:       in.BusinessPAN,
@@ -278,6 +287,25 @@ func (s *Service) ResendOTP(ctx context.Context, phone string, purpose domain.OT
 	})
 
 	return &ResendResult{OTPSentAt: now, ResendAvailableAt: now.Add(otp.ResendCooldown)}, nil
+}
+
+// normalizeSignupFullName applies the signup rule for full_name: required for
+// individual accounts; optional for business accounts, where a blank value is
+// treated as not given.
+func normalizeSignupFullName(t domain.AccountType, in *string) (*string, error) {
+	if in == nil || strings.TrimSpace(*in) == "" {
+		if t == domain.AccountTypeIndividual {
+			return nil, apierr.ValidationFailed("full_name is required for individual accounts",
+				[]apierr.FieldDetail{{Field: "full_name", Issue: "is required"}})
+		}
+		return nil, nil
+	}
+	name, err := domain.NormalizeFullName(*in)
+	if err != nil {
+		return nil, apierr.ValidationFailed("full_name "+err.Error(),
+			[]apierr.FieldDetail{{Field: "full_name", Issue: err.Error()}})
+	}
+	return &name, nil
 }
 
 func validateBusinessFields(in Input) error {

@@ -3,9 +3,11 @@ package config
 import (
 	"fmt"
 	"math"
+	"net/mail"
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -56,10 +58,27 @@ type Config struct {
 	MSG91AuthKey       string
 	MSG91SenderID      string
 	MSG91FlowOverrides map[template.Key]string
+	// OTPTestPhones are E.164 numbers whose OTP is always 123456 and never
+	// sent by SMS (store review and QA accounts). Development and staging
+	// only; Load refuses it in production.
+	OTPTestPhones []string
 
 	// Email adapter (ADR-005). Provider selected by EMAIL_PROVIDER; see internal/wiring.
-	EmailProvider string // fake (real providers added as they land)
-	EmailFrom     string // sender address for transactional mail
+	EmailProvider string // fake | smtp
+	EmailFrom     string // sender address for transactional mail ("Name <addr>" allowed)
+
+	// SMTP (EMAIL_PROVIDER=smtp): any SMTP relay, e.g. Amazon SES's SMTP
+	// endpoint, or Mailpit locally.
+	SMTPHost     string
+	SMTPPort     int
+	SMTPUsername string
+	SMTPPassword string
+	SMTPTLS      string // starttls (default) | tls (implicit, port 465) | none (development only)
+	SMTPTimeout  time.Duration
+
+	// WebBaseURL is the web app's origin (plus optional path) used to build
+	// links in emails: password reset and email verification.
+	WebBaseURL string
 
 	// Payment adapter (ADR-005). Provider selected by PAYMENT_PROVIDER; see internal/wiring.
 	PaymentProvider       string // fake | razorpay
@@ -207,11 +226,20 @@ func load(getenv func(string) string) (*Config, error) {
 		MSG91AuthKey:       getenv("MSG91_AUTH_KEY"),
 		MSG91SenderID:      opt("MSG91_SENDER_ID", ""),
 		MSG91FlowOverrides: loadMSG91FlowOverrides(getenv),
+		OTPTestPhones:      splitList(getenv("OTP_TEST_PHONES")),
 
 		// Fake email is the default only in development; elsewhere it must be
 		// chosen explicitly and is then refused below.
 		EmailProvider: opt("EMAIL_PROVIDER", defaultEmailProvider(env)),
-		EmailFrom:     opt("EMAIL_FROM", "no-reply@example.com"),
+		EmailFrom:     opt("EMAIL_FROM", devEmailFrom),
+		SMTPHost:      getenv("SMTP_HOST"),
+		SMTPPort:      optInt("SMTP_PORT", 587),
+		SMTPUsername:  getenv("SMTP_USERNAME"),
+		SMTPPassword:  getenv("SMTP_PASSWORD"),
+		SMTPTLS:       strings.ToLower(opt("SMTP_TLS", "starttls")),
+		SMTPTimeout:   optDur("SMTP_TIMEOUT", 10*time.Second),
+
+		WebBaseURL: strings.TrimRight(opt("WEB_BASE_URL", defaultWebBaseURL(env)), "/"),
 
 		PaymentProvider:       opt("PAYMENT_PROVIDER", defaultPaymentProvider(env)),
 		RazorpayKeyID:         getenv("RAZORPAY_KEY_ID"),
@@ -253,6 +281,46 @@ func load(getenv func(string) string) (*Config, error) {
 
 	if cfg.SMSProvider == "msg91" && cfg.MSG91AuthKey == "" {
 		missing = append(missing, "MSG91_AUTH_KEY (required when SMS_PROVIDER=msg91)")
+	}
+	for _, p := range cfg.OTPTestPhones {
+		if !e164.MatchString(p) {
+			invalid = append(invalid, fmt.Sprintf("OTP_TEST_PHONES (%q is not an E.164 number)", p))
+		}
+	}
+
+	switch cfg.EmailProvider {
+	case "", "fake":
+	case "smtp":
+		if cfg.SMTPHost == "" {
+			missing = append(missing, "SMTP_HOST (required when EMAIL_PROVIDER=smtp)")
+		}
+		if cfg.SMTPPort < 1 || cfg.SMTPPort > 65535 {
+			invalid = append(invalid, "SMTP_PORT (must be 1-65535)")
+		}
+		switch cfg.SMTPTLS {
+		case "starttls", "tls", "none":
+		default:
+			invalid = append(invalid, "SMTP_TLS (want starttls, tls or none)")
+		}
+		if (cfg.SMTPUsername == "") != (cfg.SMTPPassword == "") {
+			invalid = append(invalid, "SMTP_USERNAME/SMTP_PASSWORD (set both or neither)")
+		}
+		if cfg.SMTPTimeout <= 0 {
+			invalid = append(invalid, "SMTP_TIMEOUT (must be positive)")
+		}
+	default:
+		invalid = append(invalid, fmt.Sprintf("EMAIL_PROVIDER (%q; want fake or smtp)", cfg.EmailProvider))
+	}
+	if _, err := mail.ParseAddress(cfg.EmailFrom); err != nil {
+		invalid = append(invalid, "EMAIL_FROM (not an email address)")
+	}
+	if !dev && getenv("EMAIL_FROM") == "" {
+		missing = append(missing, "EMAIL_FROM")
+	}
+	if cfg.WebBaseURL == "" {
+		missing = append(missing, "WEB_BASE_URL")
+	} else if err := validateWebBaseURL(cfg.WebBaseURL, env); err != nil {
+		invalid = append(invalid, "WEB_BASE_URL ("+err.Error()+")")
 	}
 
 	// Razorpay secrets are required only when the live gateway is selected; the
@@ -322,8 +390,15 @@ func (c *Config) unsafeOutsideDevelopment() []string {
 	if c.AllowFakeSMS && c.Env == EnvProduction {
 		p = append(p, "ALLOW_FAKE_SMS=true is allowed only in staging")
 	}
+	if len(c.OTPTestPhones) > 0 && c.Env == EnvProduction {
+		p = append(p, "OTP_TEST_PHONES is allowed only in development and staging")
+	}
 	if c.Env == EnvDevelopment {
 		return p
+	}
+
+	if c.EmailProvider == "smtp" && c.SMTPTLS == "none" {
+		p = append(p, "SMTP_TLS=none (mail and SMTP credentials would cross the network unencrypted)")
 	}
 
 	for _, s := range []struct{ name, val, dev string }{
@@ -379,6 +454,39 @@ func (c *Config) IsDev() bool {
 func (c *Config) IsProd() bool {
 	return c.Env == EnvProduction
 }
+
+// defaultWebBaseURL is the local web app in development and nothing
+// elsewhere (WEB_BASE_URL is then required).
+func defaultWebBaseURL(env string) string {
+	if env == EnvDevelopment {
+		return "http://localhost:3000"
+	}
+	return ""
+}
+
+// validateWebBaseURL checks WEB_BASE_URL: an absolute http(s) URL with a host
+// and no query, fragment or credentials (a path prefix is fine); https in
+// production.
+func validateWebBaseURL(v, env string) error {
+	u, err := url.Parse(v)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("%q: want an absolute http(s) URL", v)
+	}
+	if u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return fmt.Errorf("%q: no query, fragment or credentials", v)
+	}
+	if env == EnvProduction && u.Scheme != "https" {
+		return fmt.Errorf("%q: production links must be https", v)
+	}
+	return nil
+}
+
+// e164 is the phone format accepted everywhere (matches internal/http/validate).
+var e164 = regexp.MustCompile(`^\+[1-9][0-9]{7,14}$`)
+
+// devEmailFrom is the development sender; outside development EMAIL_FROM must
+// be set explicitly.
+const devEmailFrom = "no-reply@example.com"
 
 // defaultLogLevel is debug locally, info in staging/production.
 func defaultLogLevel(env string) string {

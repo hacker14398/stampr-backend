@@ -23,8 +23,9 @@ type otpService interface {
 	VerifyAndConsume(ctx context.Context, phone string, purpose domain.OTPPurpose, code string, expectAccount *uuid.UUID) (*domain.OTPCode, error)
 }
 
-// sessionRevoker revokes every session for an account except one. *session.Store
-// satisfies it.
+// sessionRevoker revokes every login for an account except one: web sessions
+// and mobile token logins (session.Revokers in production). keepID is the
+// caller's cookie session id or token login id.
 type sessionRevoker interface {
 	DeleteOthersForAccount(ctx context.Context, accountID uuid.UUID, keepID string) error
 }
@@ -63,7 +64,8 @@ func (s *Service) Initiate(ctx context.Context, accountID uuid.UUID) (time.Time,
 }
 
 // Confirm verifies the current password and OTP, sets the new password, and
-// revokes all other sessions for the account (keepSessionID stays alive).
+// revokes all other logins for the account, web and mobile (keepSessionID,
+// the caller's own login, stays alive).
 //
 // Order matters: cheap format and current-password checks run before the OTP is
 // consumed, so a mistyped field never burns the user's one-time code.

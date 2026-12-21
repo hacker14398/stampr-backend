@@ -66,6 +66,9 @@ type AccountRepo interface {
 	UpdateEmail(ctx context.Context, id uuid.UUID, email string, verifiedAt time.Time) error
 	// UpdateBusinessAddress replaces business_address (nil or empty clears it).
 	UpdateBusinessAddress(ctx context.Context, id uuid.UUID, addr map[string]any) error
+	// UpdateFullName replaces full_name (nil clears it). The caller has
+	// already normalised the name (domain.NormalizeFullName).
+	UpdateFullName(ctx context.Context, id uuid.UUID, fullName *string) error
 }
 
 // SignupRepo writes a signup atomically (H5).

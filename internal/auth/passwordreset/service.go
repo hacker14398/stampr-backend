@@ -22,13 +22,14 @@ import (
 	"github.com/itachi47/stampr-backend/internal/email"
 	"github.com/itachi47/stampr-backend/internal/http/apierr"
 	"github.com/itachi47/stampr-backend/internal/repo"
+	"github.com/itachi47/stampr-backend/internal/weblink"
 )
 
 // TokenTTL is how long a reset token stays valid (spec §5.2).
 const TokenTTL = 30 * time.Minute
 
-// sessionRevoker revokes every session for an account after a reset.
-// *session.Store satisfies it; tests inject a fake.
+// sessionRevoker revokes every login for an account after a reset: web
+// sessions and mobile token logins (session.Revokers in production).
 type sessionRevoker interface {
 	DeleteAllForAccount(ctx context.Context, accountID uuid.UUID) error
 }
@@ -40,12 +41,14 @@ type Service struct {
 	mailer   email.Provider
 	sessions sessionRevoker
 	from     email.Address
+	links    weblink.Builder
 	dispatch async.Dispatcher
 }
 
-// NewService returns a forgot-password service.
-func NewService(accounts repo.AccountRepo, tokens repo.PasswordResetTokenRepo, mailer email.Provider, sessions sessionRevoker, from email.Address) *Service {
-	return &Service{accounts: accounts, tokens: tokens, mailer: mailer, sessions: sessions, from: from, dispatch: async.Inline{}}
+// NewService returns a forgot-password service. links builds the reset link
+// ({WEB_BASE_URL}/reset/confirm?token=…) that goes in the email.
+func NewService(accounts repo.AccountRepo, tokens repo.PasswordResetTokenRepo, mailer email.Provider, sessions sessionRevoker, from email.Address, links weblink.Builder) *Service {
+	return &Service{accounts: accounts, tokens: tokens, mailer: mailer, sessions: sessions, from: from, links: links, dispatch: async.Inline{}}
 }
 
 // WithDispatcher sets where Request does its lookup and mailing (a background
@@ -101,9 +104,10 @@ func (s *Service) issue(ctx context.Context, emailAddr string) error {
 	msg := email.Message{
 		Subject: "Reset your password",
 		Text: fmt.Sprintf(
-			"Use this token to reset your password: %s\n\nIt expires in %d minutes. "+
-				"If you did not request this, you can ignore this email.",
-			token, int(TokenTTL.Minutes()),
+			"Hi %s,\n\nWe received a request to reset your password. Open this link to choose a new one:\n\n"+
+				"%s\n\nThe link works once and expires in %d minutes. "+
+				"If you did not ask for this, you can ignore this email; your password stays the same.\n",
+			account.DisplayName(), s.links.PasswordReset(token), int(TokenTTL.Minutes()),
 		),
 	}
 	return s.mailer.Send(ctx, s.from, email.Address(account.Email), msg)
@@ -143,8 +147,9 @@ func (s *Service) Confirm(ctx context.Context, token, newPassword string) error 
 		return err
 	}
 
-	// Revoke every session: a password reset means the old credentials (and any
-	// sessions established with them) are no longer trusted.
+	// Revoke every login, web sessions and mobile token logins alike: a
+	// password reset means the old credentials (and anything signed in with
+	// them) are no longer trusted.
 	return s.sessions.DeleteAllForAccount(ctx, row.AccountID)
 }
 

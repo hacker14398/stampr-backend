@@ -21,7 +21,7 @@ func MeHandler(cfg *config.Config, log *slog.Logger, pool *pgxpool.Pool) (*mehan
 
 	accounts := postgres.NewAccountRepo(pool)
 	verifyTokens := postgres.NewEmailVerificationTokenRepo(pool)
-	profileSvc := profile.NewService(accounts, verifyTokens, mailer, email.Address(cfg.EmailFrom))
+	profileSvc := profile.NewService(accounts, verifyTokens, mailer, email.Address(cfg.EmailFrom), WebLinks(cfg))
 
 	return mehandler.NewHandler(accounts, profileSvc), nil
 }

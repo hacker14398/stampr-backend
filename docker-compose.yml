@@ -2,7 +2,7 @@
 #
 #   docker compose up -d        # start in background
 #   docker compose ps           # status
-#   docker compose logs -f db   # follow logs (or: redis)
+#   docker compose logs -f db   # follow logs (or: redis, mailpit)
 #   docker compose down         # stop (keeps data)
 #   docker compose down -v      # stop and delete data volumes
 
@@ -39,6 +39,23 @@ services:
       - redisdata:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Local mail catcher: EMAIL_PROVIDER=smtp, SMTP_HOST=localhost,
+  # SMTP_PORT=1025, SMTP_TLS=none. Read the mail at http://localhost:8025 or
+  # via its API (GET /api/v1/messages). Nothing leaves the machine; mail is
+  # kept in memory and lost on restart.
+  mailpit:
+    image: axllent/mailpit:v1.27
+    container_name: stampr-mailpit
+    restart: unless-stopped
+    ports:
+      - "1025:1025" # SMTP
+      - "8025:8025" # web UI + API
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
       interval: 5s
       timeout: 5s
       retries: 5

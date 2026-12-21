@@ -96,3 +96,46 @@ func TestVerifyParallelGuessesCappedAtMaxAttempts(t *testing.T) {
 		t.Fatalf("correct code after lockout: got %v, want not_found", err)
 	}
 }
+
+// OTP_TEST_PHONES: an allow-listed phone always gets 123456 and no SMS; other
+// phones are unaffected.
+func TestTestPhonesGetFixedCodeAndNoSMS(t *testing.T) {
+	pool := testPool(t)
+	smsProvider := fake.New(slog.Default(), template.NewRegistry(nil))
+	testPhone, realPhone := "+919900000101", "+919900000102"
+	svc := otp.NewService(postgres.NewOTPRepo(pool), smsProvider).WithTestPhones([]string{testPhone})
+	ctx := context.Background()
+
+	if err := svc.Issue(ctx, testPhone, domain.OTPPurposeSignup, nil); err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	if _, sent := smsProvider.LastOTP(sms.E164Phone(testPhone)); sent {
+		t.Fatal("SMS sent to a test phone")
+	}
+	if err := svc.Verify(ctx, testPhone, domain.OTPPurposeSignup, "000000"); !apierr.Is(err, apierr.CodeValidationFailed) {
+		t.Fatalf("wrong code: %v", err)
+	}
+	if err := svc.Verify(ctx, testPhone, domain.OTPPurposeSignup, otp.TestCode); err != nil {
+		t.Fatalf("test code refused: %v", err)
+	}
+
+	if err := svc.Issue(ctx, realPhone, domain.OTPPurposeSignup, nil); err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	code, sent := smsProvider.LastOTP(sms.E164Phone(realPhone))
+	if !sent {
+		t.Fatal("no SMS for a normal phone")
+	}
+	if code == otp.TestCode {
+		// 1 in a million; re-issue rather than flake.
+		if err := svc.Issue(ctx, realPhone, domain.OTPPurposeSignup, nil); err != nil {
+			t.Fatal(err)
+		}
+		code, _ = smsProvider.LastOTP(sms.E164Phone(realPhone))
+	}
+	if code != otp.TestCode {
+		if err := svc.Verify(ctx, realPhone, domain.OTPPurposeSignup, otp.TestCode); err == nil {
+			t.Fatal("test code accepted for a normal phone")
+		}
+	}
+}

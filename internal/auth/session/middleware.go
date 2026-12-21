@@ -1,30 +1,51 @@
 package session
 
 import (
+	"errors"
 	"net"
 	"net/http"
+	"strings"
 
 	"github.com/itachi47/stampr-backend/internal/http/apierr"
 	"github.com/itachi47/stampr-backend/internal/http/handlers"
+	"github.com/itachi47/stampr-backend/internal/observability"
 )
 
-// Load loads an optional user session from the cookie, refreshes sliding TTL,
-// and attaches it to the request context. Missing/invalid cookies are ignored.
+// Load attaches the request's login, if any, to the context: a bearer access
+// token when the request carries Authorization: Bearer (and the store accepts
+// bearer tokens), otherwise the session cookie, whose sliding TTL it refreshes.
+// Missing or invalid credentials are ignored here; RequireAuth rejects them.
 func Load(store *Store) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			id, err := IDFromRequest(r, store.cookie.Name, store.secret)
-			if err != nil {
+			if sess, err := store.authenticate(r); err == nil {
+				r = r.WithContext(WithSession(r.Context(), sess))
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RequireAuth rejects requests without a valid login (401 unauthenticated).
+// A bearer request is judged by its token alone: the CSRF middleware has
+// already dropped its cookies, and a bad token never falls back to a cookie.
+// A Redis failure while checking a bearer token is a 500, so a mobile client
+// does not discard a good token during an outage.
+func RequireAuth(store *Store) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := FromContext(r.Context()); ok {
 				next.ServeHTTP(w, r)
 				return
 			}
-			sess, err := store.Get(r.Context(), id)
+			sess, err := store.authenticate(r)
 			if err != nil {
-				next.ServeHTTP(w, r)
-				return
-			}
-			if err := store.Refresh(r.Context(), sess); err != nil {
-				next.ServeHTTP(w, r)
+				if _, bearer := BearerToken(r); bearer && !errors.Is(err, ErrNotFound) {
+					observability.LoggerFrom(r.Context()).Error("bearer token check failed", "err", err)
+					handlers.WriteAPIError(w, r, apierr.Internal(err))
+					return
+				}
+				handlers.WriteAPIError(w, r, apierr.Unauthenticated(""))
 				return
 			}
 			r = r.WithContext(WithSession(r.Context(), sess))
@@ -33,32 +54,44 @@ func Load(store *Store) func(http.Handler) http.Handler {
 	}
 }
 
-// RequireAuth rejects requests without a valid user session (401).
-func RequireAuth(store *Store) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if _, ok := FromContext(r.Context()); ok {
-				next.ServeHTTP(w, r)
-				return
-			}
-			id, err := IDFromRequest(r, store.cookie.Name, store.secret)
-			if err != nil {
-				handlers.WriteAPIError(w, r, apierr.Unauthenticated(""))
-				return
-			}
-			sess, err := store.Get(r.Context(), id)
-			if err != nil {
-				handlers.WriteAPIError(w, r, apierr.Unauthenticated(""))
-				return
-			}
-			if err := store.Refresh(r.Context(), sess); err != nil {
-				handlers.WriteAPIError(w, r, apierr.Unauthenticated(""))
-				return
-			}
-			r = r.WithContext(WithSession(r.Context(), sess))
-			next.ServeHTTP(w, r)
-		})
+// authenticate resolves the request's credentials: the bearer token if one is
+// present, otherwise the session cookie (refreshing its sliding TTL).
+func (s *Store) authenticate(r *http.Request) (*Session, error) {
+	if tok, ok := BearerToken(r); ok {
+		if s.bearer == nil {
+			return nil, ErrNotFound
+		}
+		sess, err := s.bearer.Authenticate(r.Context(), tok)
+		if err != nil {
+			return nil, err
+		}
+		sess.Mode = ModeBearer
+		return sess, nil
 	}
+	id, err := IDFromRequest(r, s.cookie.Name, s.secret)
+	if err != nil {
+		return nil, err
+	}
+	sess, err := s.Get(r.Context(), id)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Refresh(r.Context(), sess); err != nil {
+		return nil, err
+	}
+	return sess, nil
+}
+
+// BearerToken returns the token of an "Authorization: Bearer <token>" header.
+// The parsing matches the CSRF middleware's bearer exemption exactly, so every
+// request whose cookies CSRF dropped is judged by its token here.
+func BearerToken(r *http.Request) (string, bool) {
+	scheme, tok, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	tok = strings.TrimSpace(tok)
+	if !ok || !strings.EqualFold(scheme, "Bearer") || tok == "" {
+		return "", false
+	}
+	return tok, true
 }
 
 // ClientIP returns the client IP (host only, no port). The server's ClientIP

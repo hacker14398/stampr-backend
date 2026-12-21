@@ -67,6 +67,8 @@ jobs:
     env:
       TEST_DATABASE_URL: postgres://user:password@localhost:5432/stampr_test?sslmode=disable
       REDIS_URL: redis://localhost:6379/0
+      # Token rotation/expiry/revocation flows run against the real Redis.
+      TEST_REDIS_URL: redis://localhost:6379/12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
