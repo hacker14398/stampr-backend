@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -76,10 +77,40 @@ func (s *Store) Get(ctx context.Context, id string) (*Session, error) {
 	return s.load(ctx, id)
 }
 
-// Refresh updates last_seen_at and extends TTL (sliding expiry).
+// refreshScript re-saves a session only if its key still exists (SET … XX),
+// and only then re-adds it to the account index, all atomically. A session
+// deleted by logout, password change or reset between the request's Get and
+// this refresh therefore stays deleted (M3).
+var refreshScript = redis.NewScript(`
+local ok = redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2], 'XX')
+if not ok then
+  return 0
+end
+redis.call('SADD', KEYS[2], ARGV[3])
+redis.call('PEXPIRE', KEYS[2], ARGV[2])
+return 1
+`)
+
+// Refresh updates last_seen_at and extends the TTL (sliding expiry). It never
+// recreates a session: if the session was revoked after it was loaded,
+// Refresh returns ErrNotFound and the caller must treat the request as
+// unauthenticated.
 func (s *Store) Refresh(ctx context.Context, sess *Session) error {
 	sess.LastSeenAt = time.Now().UTC()
-	return s.save(ctx, sess)
+	raw, err := json.Marshal(sess)
+	if err != nil {
+		return fmt.Errorf("encode session: %w", err)
+	}
+	n, err := refreshScript.Run(ctx, s.rdb,
+		[]string{keyPrefix + sess.ID, accountKey(sess.AccountID)},
+		raw, s.ttl.Milliseconds(), sess.ID).Int()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // Delete removes one session and clears the cookie when w is non-nil.
@@ -164,7 +195,7 @@ func (s *Store) save(ctx context.Context, sess *Session) error {
 func (s *Store) load(ctx context.Context, id string) (*Session, error) {
 	raw, err := s.rdb.Get(ctx, keyPrefix+id).Bytes()
 	if err != nil {
-		if err == redis.Nil {
+		if errors.Is(err, redis.Nil) {
 			return nil, ErrNotFound
 		}
 		return nil, err

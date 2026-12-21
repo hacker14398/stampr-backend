@@ -5,15 +5,19 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	apidocs "github.com/itachi47/stampr-backend/docs/api"
 	"github.com/itachi47/stampr-backend/internal/auth/session"
 	"github.com/itachi47/stampr-backend/internal/config"
+	"github.com/itachi47/stampr-backend/internal/http/apierr"
+	"github.com/itachi47/stampr-backend/internal/http/handlers"
 	applicantdocshandler "github.com/itachi47/stampr-backend/internal/http/handlers/applicantdocs"
 	applicantshandler "github.com/itachi47/stampr-backend/internal/http/handlers/applicants"
 	authhandler "github.com/itachi47/stampr-backend/internal/http/handlers/auth"
@@ -22,6 +26,7 @@ import (
 	documentshandler "github.com/itachi47/stampr-backend/internal/http/handlers/documents"
 	mehandler "github.com/itachi47/stampr-backend/internal/http/handlers/me"
 	paymentshandler "github.com/itachi47/stampr-backend/internal/http/handlers/payments"
+	httpmw "github.com/itachi47/stampr-backend/internal/http/middleware"
 	"github.com/itachi47/stampr-backend/internal/http/response"
 	"github.com/itachi47/stampr-backend/internal/observability"
 )
@@ -53,22 +58,53 @@ func New(cfg *config.Config, logger *slog.Logger, pool *pgxpool.Pool, rdb *redis
 	return s
 }
 
+// Handler returns the router (for tests and for embedding).
+func (s *Server) Handler() http.Handler { return s.router }
+
 func (s *Server) buildRouter() chi.Router {
 	r := chi.NewRouter()
 
-	// Order matters: request ID first so it's available to the logger; the
-	// access logger wraps (and therefore records) the recoverer's 500s.
-	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	// Envelope 404/405 for unknown routes (set before mounting so subrouters
+	// inherit them).
+	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		handlers.WriteAPIError(w, r, apierr.NotFound("route not found"))
+	})
+	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		handlers.WriteAPIError(w, r, apierr.MethodNotAllowed())
+	})
+
+	origins := httpmw.NewOrigins(s.cfg.CORSAllowedOrigins)
+	// Config validation already parsed these; an error here is impossible.
+	trusted, _ := httpmw.ParseTrustedProxies(s.cfg.TrustedProxyCIDRs)
+
+	// Order matters (TECHNICAL-DESIGN §6.4): request id → client IP → access
+	// log → recover → security headers → CORS → CSRF → body limit. The logger
+	// wraps the recoverer so it records (and logs the cause of) its 500s.
+	r.Use(httpmw.RequestID)
+	r.Use(httpmw.ClientIP(trusted))
 	r.Use(observability.RequestLogger(s.logger, "/healthz", "/readyz"))
-	r.Use(middleware.Recoverer)
+	r.Use(httpmw.Recoverer)
+	r.Use(httpmw.SecurityHeaders(!s.cfg.IsDev()))
+	r.Use(httpmw.CORS(origins, isWebhook))
+	r.Use(httpmw.CSRF(httpmw.CSRFConfig{
+		Allowed:            origins,
+		SessionCookie:      s.cfg.SessionCookieName,
+		AllowMissingOrigin: s.cfg.IsDev(),
+		Exempt:             isWebhook,
+	}))
+	r.Use(httpmw.MaxBodyBytes(httpmw.DefaultJSONBodyLimit, s.uploadBodyLimit))
 
 	// Liveness and readiness probes. No auth.
 	r.Get("/healthz", s.handleLiveness)
 	r.Get("/readyz", s.handleReadiness)
 
+	// The API contract, for the app team's contract test.
+	r.Get("/openapi.yaml", handleOpenAPI)
+
 	// API routes — session loader runs for all /api/v1 handlers.
 	r.Route("/api/v1", func(r chi.Router) {
+		// Nothing under /api/v1 is cacheable except the public catalogue.
+		r.Use(httpmw.NoStore(isPublicCatalogue))
 		if s.sessions != nil {
 			r.Use(session.Load(s.sessions))
 		}
@@ -81,7 +117,8 @@ func (s *Server) buildRouter() chi.Router {
 			r.Mount("/destinations", s.catalogue.Routes())
 		}
 		// Razorpay webhook — no session auth; authenticated by HMAC over the raw
-		// body inside the handler (spec §7.2). Mounted outside RequireAuth.
+		// body inside the handler (spec §7.2). Mounted outside RequireAuth, and
+		// exempt from CORS and CSRF (server to server).
 		if s.payments != nil {
 			r.Mount("/webhooks/razorpay", s.payments.WebhookRoutes())
 		}
@@ -96,7 +133,9 @@ func (s *Server) buildRouter() chi.Router {
 					r.Route("/applications", func(ar chi.Router) {
 						ar.Get("/{id}", s.bookings.GetApplication)
 						ar.Get("/{id}/status-history", s.bookings.StatusHistory)
-						ar.Get("/{id}/preview", s.bookings.Preview)
+						// HTML, not JSON: its own CSP (inline styles only, framable by
+						// the web app origins).
+						ar.With(httpmw.HTMLPreviewCSP(s.cfg.CORSAllowedOrigins)).Get("/{id}/preview", s.bookings.Preview)
 						if s.documents != nil {
 							ar.Post("/{id}/documents", s.documents.Upload)
 							ar.Get("/{id}/documents", s.documents.ListForApplication)
@@ -135,6 +174,42 @@ func (s *Server) buildRouter() chi.Router {
 	return r
 }
 
+// isWebhook matches server-to-server webhook routes (no CORS, no CSRF; they
+// authenticate by signature).
+func isWebhook(r *http.Request) bool {
+	return strings.HasPrefix(r.URL.Path, "/api/v1/webhooks/")
+}
+
+// isPublicCatalogue matches the catalogue reads, which carry no account data
+// and are meant to be cached (TECHNICAL-DESIGN §6.2).
+func isPublicCatalogue(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	return r.URL.Path == "/api/v1/destinations" || strings.HasPrefix(r.URL.Path, "/api/v1/destinations/")
+}
+
+// uploadPath matches the two multipart upload routes.
+var uploadPath = regexp.MustCompile(`^/api/v1/(applications|me/applicants)/[^/]+/documents/?$`)
+
+// uploadBodyLimit lifts the 1 MiB JSON cap for multipart uploads to the
+// configured file limit plus framing headroom (the handlers enforce the exact
+// file limit themselves).
+func (s *Server) uploadBodyLimit(r *http.Request) int64 {
+	if r.Method == http.MethodPost && uploadPath.MatchString(r.URL.Path) {
+		return s.cfg.MaxUploadBytes + 1<<20
+	}
+	return 0
+}
+
+// handleOpenAPI serves the embedded OpenAPI contract.
+func handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(apidocs.OpenAPI)
+}
+
 // handleLiveness returns 200 as long as the process is running.
 func (s *Server) handleLiveness(w http.ResponseWriter, _ *http.Request) {
 	response.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -171,11 +246,12 @@ func (s *Server) handleReadiness(w http.ResponseWriter, r *http.Request) {
 // Run starts the HTTP server and blocks until ctx is cancelled or a fatal error occurs.
 func (s *Server) Run(ctx context.Context) error {
 	srv := &http.Server{
-		Addr:         fmt.Sprintf(":%s", s.cfg.Port),
-		Handler:      s.router,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 30 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		Addr:              fmt.Sprintf(":%s", s.cfg.Port),
+		Handler:           s.router,
+		ReadHeaderTimeout: 10 * time.Second, // slowloris guard (gosec G112)
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	errCh := make(chan error, 1)

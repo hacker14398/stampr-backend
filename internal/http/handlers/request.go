@@ -6,6 +6,7 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/itachi47/stampr-backend/internal/http/apierr"
 	"github.com/itachi47/stampr-backend/internal/http/response"
 	"github.com/itachi47/stampr-backend/internal/http/validate"
+	"github.com/itachi47/stampr-backend/internal/observability"
 )
 
 // RequestID returns the chi request ID for the current request.
@@ -21,13 +23,17 @@ func RequestID(r *http.Request) string {
 	return middleware.GetReqID(r.Context())
 }
 
-// WriteError writes the canonical error envelope, including request_id.
+// WriteError writes the canonical error envelope, including request_id, and
+// records the error so the request logger can log a 5xx with its cause.
 func WriteError(w http.ResponseWriter, r *http.Request, err error) {
-	response.WriteMappedError(w, RequestID(r), err)
+	mapped := apierr.Map(err)
+	observability.RecordError(r.Context(), mapped)
+	response.WriteError(w, RequestID(r), mapped)
 }
 
 // WriteAPIError writes a pre-built *apierr.Error without remapping.
 func WriteAPIError(w http.ResponseWriter, r *http.Request, err *apierr.Error) {
+	observability.RecordError(r.Context(), err)
 	response.WriteError(w, RequestID(r), err)
 }
 
@@ -39,6 +45,10 @@ func DecodeJSON(r *http.Request, dst any) error {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			return apierr.PayloadTooLarge(fmt.Sprintf("request body exceeds %d bytes", tooBig.Limit))
+		}
 		return apierr.BadJSON(err)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {

@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/itachi47/stampr-backend/internal/async"
 	"github.com/itachi47/stampr-backend/internal/auth/password"
 	"github.com/itachi47/stampr-backend/internal/auth/passwordreset"
 	"github.com/itachi47/stampr-backend/internal/auth/session"
@@ -161,5 +162,51 @@ func TestResetConfirmInvalidToken(t *testing.T) {
 
 	if err := svc.Confirm(ctx, "not-a-real-token", "newsecret123"); !apierr.Is(err, apierr.CodeValidationFailed) {
 		t.Fatalf("want validation_failed, got %v", err)
+	}
+}
+
+// blockingMailer holds every send until release is closed, standing in for a
+// slow mail provider.
+type blockingMailer struct {
+	*emailfake.Provider
+	release chan struct{}
+}
+
+func (m blockingMailer) Send(ctx context.Context, from, to email.Address, msg email.Message) error {
+	<-m.release
+	return m.Provider.Send(ctx, from, to, msg)
+}
+
+// M4: the request answers before the lookup and the mail, so a registered
+// email does not take longer (or answer differently) than an unknown one.
+func TestResetRequestRespondsBeforeMailing(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	accounts := postgres.NewAccountRepo(pool)
+	acc := makeAccount(t, ctx, accounts)
+	mailer := blockingMailer{Provider: emailfake.New(slog.Default()), release: make(chan struct{})}
+	runner := async.NewRunner()
+	svc := passwordreset.NewService(accounts, postgres.NewPasswordResetTokenRepo(pool), mailer, testSessions(t), "no-reply@example.com").
+		WithDispatcher(runner)
+
+	done := make(chan error, 1)
+	go func() { done <- svc.Request(ctx, acc.Email) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Request waited for the mail provider")
+	}
+
+	close(mailer.release)
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := runner.Wait(waitCtx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := mailer.LastMessage(email.Address(acc.Email)); !ok {
+		t.Fatal("reset email was not sent in the background")
 	}
 }

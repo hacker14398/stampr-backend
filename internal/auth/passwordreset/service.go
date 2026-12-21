@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/itachi47/stampr-backend/internal/async"
 	"github.com/itachi47/stampr-backend/internal/auth/password"
 	"github.com/itachi47/stampr-backend/internal/domain"
 	"github.com/itachi47/stampr-backend/internal/email"
@@ -39,18 +40,37 @@ type Service struct {
 	mailer   email.Provider
 	sessions sessionRevoker
 	from     email.Address
+	dispatch async.Dispatcher
 }
 
 // NewService returns a forgot-password service.
 func NewService(accounts repo.AccountRepo, tokens repo.PasswordResetTokenRepo, mailer email.Provider, sessions sessionRevoker, from email.Address) *Service {
-	return &Service{accounts: accounts, tokens: tokens, mailer: mailer, sessions: sessions, from: from}
+	return &Service{accounts: accounts, tokens: tokens, mailer: mailer, sessions: sessions, from: from, dispatch: async.Inline{}}
 }
 
-// Request issues a reset token for the account with the given email and mails
-// it. Unknown emails return nil (no enumeration); the caller always responds
-// 200. A genuine failure (DB/mailer) for a real account is returned so the
-// handler can surface a 500.
+// WithDispatcher sets where Request does its lookup and mailing (a background
+// runner in production). It returns s for chaining.
+func (s *Service) WithDispatcher(d async.Dispatcher) *Service {
+	if d != nil {
+		s.dispatch = d
+	}
+	return s
+}
+
+// Request starts a reset for emailAddr. It always succeeds from the caller's
+// point of view: the lookup, token and mail happen on the dispatcher after the
+// response, so neither the status, the body nor the response time reveals
+// whether the email is registered (M4). Failures are logged.
 func (s *Service) Request(ctx context.Context, emailAddr string) error {
+	s.dispatch.Go(ctx, "password_reset.request", func(ctx context.Context) error {
+		return s.issue(ctx, emailAddr)
+	})
+	return nil
+}
+
+// issue creates a token for the account with this email and mails it. Unknown
+// emails are a silent no-op.
+func (s *Service) issue(ctx context.Context, emailAddr string) error {
 	account, err := s.accounts.GetByEmail(ctx, emailAddr)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
@@ -89,8 +109,12 @@ func (s *Service) Request(ctx context.Context, emailAddr string) error {
 	return s.mailer.Send(ctx, s.from, email.Address(account.Email), msg)
 }
 
-// Confirm validates the token, sets the new password, consumes the token, and
-// revokes all sessions for the account.
+// Confirm validates the token, sets the new password, and revokes all sessions
+// for the account.
+//
+// The token is consumed first (single-use, atomically), so two concurrent
+// confirms with the same token cannot both set a password. The password is
+// then written with a targeted update: no other column is touched (H3).
 func (s *Service) Confirm(ctx context.Context, token, newPassword string) error {
 	if err := password.Validate(newPassword); err != nil {
 		return apierr.ValidationFailed(err.Error(), []apierr.FieldDetail{{Field: "new_password", Issue: err.Error()}})
@@ -104,27 +128,24 @@ func (s *Service) Confirm(ctx context.Context, token, newPassword string) error 
 		return err
 	}
 
-	account, err := s.accounts.GetByID(ctx, row.AccountID)
-	if err != nil {
-		return err
-	}
-
 	hash, err := password.Hash(newPassword)
 	if err != nil {
 		return err
 	}
-	account.PasswordHash = hash
-	if err := s.accounts.Update(ctx, account); err != nil {
-		return err
-	}
 
 	if err := s.tokens.Consume(ctx, row.ID, time.Now().UTC()); err != nil {
+		if errors.Is(err, repo.ErrNotFound) {
+			return apierr.ValidationFailed("invalid or expired token", nil)
+		}
+		return err
+	}
+	if err := s.accounts.UpdatePassword(ctx, row.AccountID, hash); err != nil {
 		return err
 	}
 
 	// Revoke every session: a password reset means the old credentials (and any
 	// sessions established with them) are no longer trusted.
-	return s.sessions.DeleteAllForAccount(ctx, account.ID)
+	return s.sessions.DeleteAllForAccount(ctx, row.AccountID)
 }
 
 // generateToken returns a random URL-safe token and its storage hash.

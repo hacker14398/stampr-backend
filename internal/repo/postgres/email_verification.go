@@ -26,6 +26,7 @@ func NewEmailVerificationTokenRepo(pool *pgxpool.Pool) *EmailVerificationTokenRe
 	return &EmailVerificationTokenRepo{pool: pool}
 }
 
+// #nosec G101 -- SQL column list, not a credential
 const emailVerificationTokenColumns = `
 	id::text, account_id::text, new_email::text, token_hash, expires_at, consumed_at, created_at`
 

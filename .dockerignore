@@ -1,0 +1,29 @@
+# Keep the build context to what `go build ./cmd/api` needs.
+.git
+.github
+.claude
+.idea
+.vscode
+.DS_Store
+bin
+dist
+build
+*.test
+*.out
+coverage*
+
+# Never bake local secrets into an image layer.
+.env
+.env.*
+
+# Not needed by the binary (docs/api stays: openapi.yaml is embedded).
+docs/spec
+docs/TECHNICAL-DESIGN.md
+scripts
+deploy
+docker-compose.yml
+Makefile
+README.md
+sync-postman.yml
+Dockerfile
+.dockerignore

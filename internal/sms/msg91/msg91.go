@@ -63,7 +63,7 @@ func (c *Client) send(ctx context.Context, phone sms.E164Phone, key template.Key
 	}
 	flowID, err := c.cfg.Registry.MSG91FlowID(key)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", sms.ErrPermanent, err)
+		return "", fmt.Errorf("%w: %w", sms.ErrPermanent, err)
 	}
 
 	recipient := map[string]string{"mobiles": string(phone)}
@@ -99,13 +99,13 @@ func (c *Client) postFlow(ctx context.Context, body map[string]any) (sms.Message
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", sms.ErrTransient, err)
+		return "", fmt.Errorf("%w: %w", sms.ErrTransient, err)
 	}
 	defer resp.Body.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", fmt.Errorf("%w: read body: %v", sms.ErrTransient, err)
+		return "", fmt.Errorf("%w: read body: %w", sms.ErrTransient, err)
 	}
 
 	if resp.StatusCode >= 500 {

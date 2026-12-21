@@ -16,8 +16,15 @@ import (
 	"github.com/itachi47/stampr-backend/internal/repo"
 )
 
-// Login throttling policy (spec §5.2): 5 failed attempts per 15-minute window
-// per email+IP, then a 15-minute lockout.
+// Login throttling policy (spec §9.2, §5.2): 5 failed attempts in a 15-minute
+// window lock the account for the rest of the window. Two counters run side by
+// side (H4):
+//   - per email+IP, the original spec §5.2 key;
+//   - per email alone, so rotating the client IP (or forging X-Forwarded-For)
+//     cannot buy more guesses against one account.
+//
+// The second counter is keyed by the normalised email rather than the account
+// id so unknown emails lock exactly like real ones (no enumeration).
 const (
 	MaxFailures = 5
 	Window      = 15 * time.Minute
@@ -34,43 +41,46 @@ type failureLimiter interface {
 // Service authenticates accounts.
 type Service struct {
 	accounts repo.AccountRepo
-	limiter  failureLimiter
+	perIP    failureLimiter // key: email|ip
+	perEmail failureLimiter // key: email
 }
 
-// NewService returns a login service.
-func NewService(accounts repo.AccountRepo, limiter failureLimiter) *Service {
-	return &Service{accounts: accounts, limiter: limiter}
+// NewService returns a login service. perIP counts failures per email+IP and
+// perEmail per email across all IPs; both use MaxFailures within Window.
+func NewService(accounts repo.AccountRepo, perIP, perEmail failureLimiter) *Service {
+	return &Service{accounts: accounts, perIP: perIP, perEmail: perEmail}
 }
 
 // Login verifies credentials and returns the account on success.
 //
-// Wrong email and wrong password return the same generic 401 to avoid account
-// enumeration. Status and phone-verification checks run only after the password
-// is confirmed, so they leak nothing to an unauthenticated caller.
+// Wrong email and wrong password return the same generic 401, and an unknown
+// email still runs a bcrypt comparison so the response time matches (M4).
+// Status and phone-verification checks run only after the password is
+// confirmed, so they leak nothing to an unauthenticated caller.
 //
-// Credential failures (unknown email, wrong password) are counted per email+IP;
-// after MaxFailures within Window the caller is locked out for the rest of the
-// window with a 429. The throttle counter is best-effort: a Redis hiccup on it
-// must never block an otherwise valid login (session creation needs Redis
-// anyway and will surface a real outage).
+// The throttle counters are best-effort: a Redis hiccup must never block an
+// otherwise valid login (session creation needs Redis anyway and will surface
+// a real outage).
 func (s *Service) Login(ctx context.Context, email, plainPassword, ip string) (*domain.Account, error) {
-	id := limiterID(email, ip)
+	emailKey := normalizeEmail(email)
+	ipKey := emailKey + "|" + ip
 
-	if dec, err := s.limiter.Check(ctx, id); err == nil && dec.Locked {
-		return nil, apierr.RateLimited("too many login attempts; try again later", dec.RetryAfter)
+	if retry, locked := s.locked(ctx, ipKey, emailKey); locked {
+		return nil, apierr.RateLimited("too many login attempts; try again later", retry)
 	}
 
 	account, err := s.accounts.GetByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			_ = s.limiter.RecordFailure(ctx, id)
+			password.VerifyDummy(plainPassword)
+			s.recordFailure(ctx, ipKey, emailKey)
 			return nil, apierr.Unauthenticated("invalid email or password")
 		}
 		return nil, err
 	}
 
 	if !password.Verify(account.PasswordHash, plainPassword) {
-		_ = s.limiter.RecordFailure(ctx, id)
+		s.recordFailure(ctx, ipKey, emailKey)
 		return nil, apierr.Unauthenticated("invalid email or password")
 	}
 
@@ -81,19 +91,51 @@ func (s *Service) Login(ctx context.Context, email, plainPassword, ip string) (*
 		return nil, apierr.Forbidden("phone number not verified")
 	}
 
-	// Valid credentials: clear the failure counter.
-	_ = s.limiter.Reset(ctx, id)
+	// Valid credentials: clear both failure counters (spec: the lockout counter
+	// resets on successful login).
+	_ = s.perIP.Reset(ctx, ipKey)
+	_ = s.perEmail.Reset(ctx, emailKey)
 
-	// Best-effort last-login stamp; a failure here must not block a valid login.
+	// Best-effort last-login stamp. A targeted write: the account was read
+	// before ~250 ms of bcrypt, so writing the whole row back could undo a
+	// password reset that landed in between (H3).
 	now := time.Now().UTC()
-	account.LastLoginAt = &now
-	_ = s.accounts.Update(ctx, account)
+	if err := s.accounts.TouchLastLogin(ctx, account.ID, now); err == nil {
+		account.LastLoginAt = &now
+	}
 
 	return account, nil
 }
 
-// limiterID is the throttle key: normalized email + client IP. Email is
-// lower-cased and trimmed so case/whitespace variants share a counter.
-func limiterID(email, ip string) string {
-	return strings.ToLower(strings.TrimSpace(email)) + "|" + ip
+// locked reports whether either counter is tripped, with the longer wait.
+func (s *Service) locked(ctx context.Context, ipKey, emailKey string) (time.Duration, bool) {
+	var (
+		retry  time.Duration
+		locked bool
+	)
+	for _, c := range []struct {
+		lim failureLimiter
+		key string
+	}{{s.perIP, ipKey}, {s.perEmail, emailKey}} {
+		dec, err := c.lim.Check(ctx, c.key)
+		if err != nil || !dec.Locked {
+			continue
+		}
+		locked = true
+		if dec.RetryAfter > retry {
+			retry = dec.RetryAfter
+		}
+	}
+	return retry, locked
+}
+
+func (s *Service) recordFailure(ctx context.Context, ipKey, emailKey string) {
+	_ = s.perIP.RecordFailure(ctx, ipKey)
+	_ = s.perEmail.RecordFailure(ctx, emailKey)
+}
+
+// normalizeEmail lower-cases and trims so case/whitespace variants share a
+// counter.
+func normalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
 }

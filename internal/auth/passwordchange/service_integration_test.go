@@ -73,10 +73,11 @@ func makeAccount(t *testing.T, ctx context.Context, accounts *postgres.AccountRe
 		t.Fatalf("create account: %v", err)
 	}
 	// Create does not persist verification timestamps; set phone-verified now.
-	if err := accounts.Update(ctx, a); err != nil {
-		t.Fatalf("update account: %v", err)
+	verified, err := accounts.MarkPhoneVerified(ctx, a.ID, now)
+	if err != nil {
+		t.Fatalf("verify phone: %v", err)
 	}
-	return a
+	return verified
 }
 
 func TestChangeConfirmSucceedsAndRevokesOtherSessions(t *testing.T) {

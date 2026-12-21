@@ -31,7 +31,12 @@ const consentColumns = `
 	granted_at, revoked_at, text_snapshot, ip_address::text, user_agent`
 
 func (r *ConsentRepo) Create(ctx context.Context, c *domain.Consent) error {
-	const q = `
+	return insertConsent(ctx, r.pool, c)
+}
+
+// insertConsent inserts one consent row through q (the pool or a signup tx).
+func insertConsent(ctx context.Context, q rowQuerier, c *domain.Consent) error {
+	const stmt = `
 		INSERT INTO consents (
 			account_id, consent_type, consent_version, text_snapshot,
 			ip_address, user_agent
@@ -39,7 +44,7 @@ func (r *ConsentRepo) Create(ctx context.Context, c *domain.Consent) error {
 		RETURNING id::text, granted_at`
 
 	var idStr string
-	err := r.pool.QueryRow(ctx, q,
+	err := q.QueryRow(ctx, stmt,
 		c.AccountID.String(),
 		string(c.ConsentType),
 		c.ConsentVersion,

@@ -33,3 +33,16 @@ func TestValidate(t *testing.T) {
 		t.Fatalf("expected valid password: %v", err)
 	}
 }
+
+func TestValidateRejectsOverlongPassword(t *testing.T) {
+	long := "a1" + string(make([]byte, password.MaxBytes)) // 74 bytes
+	if err := password.Validate(long); err == nil {
+		t.Fatal("expected a password over 72 bytes to fail validation (bcrypt would 500)")
+	}
+}
+
+func TestVerifyDummyAlwaysFalse(t *testing.T) {
+	if password.VerifyDummy("anything1") {
+		t.Fatal("VerifyDummy must never succeed")
+	}
+}

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -73,7 +74,7 @@ func scanVisaType(row pgx.Row) (*domain.VisaType, error) {
 	err := row.Scan(&idStr, &vt.CountryCode, &vt.Code, &vt.DisplayName, &vt.Description,
 		&vt.RequirementsMarkdown, &vt.DefaultProcessingDays, &vt.IsActive, &vt.CreatedAt, &vt.UpdatedAt)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, repo.ErrNotFound
 		}
 		return nil, err

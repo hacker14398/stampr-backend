@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -66,7 +67,7 @@ func scanPricing(row pgx.Row) (*domain.PricingEntry, error) {
 		&pe.MinApplicantsForGroupDiscount, &pe.GroupDiscountPercent, &pe.IsActive,
 		&pe.CreatedAt, &pe.UpdatedAt)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, repo.ErrNotFound
 		}
 		return nil, err

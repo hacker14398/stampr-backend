@@ -18,16 +18,21 @@ import (
 	"github.com/itachi47/stampr-backend/internal/domain"
 	"github.com/itachi47/stampr-backend/internal/http/apierr"
 	"github.com/itachi47/stampr-backend/internal/ratelimit"
+	"github.com/itachi47/stampr-backend/internal/repo"
 	"github.com/itachi47/stampr-backend/internal/repo/postgres"
 )
 
-// testLimiter returns a real failure limiter backed by an in-process miniredis,
-// so credential tests exercise the same code path as production without Docker.
-func testLimiter(t *testing.T) *ratelimit.FailureLimiter {
+// newLogin returns a login service with real failure limiters backed by an
+// in-process miniredis, so credential tests exercise the same code path as
+// production without Docker.
+func newLogin(t *testing.T, accounts repo.AccountRepo) *login.Service {
 	t.Helper()
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	return ratelimit.NewFailureLimiter(rdb, "ratelimit:login:fail:", login.MaxFailures, login.Window)
+	return login.NewService(accounts,
+		ratelimit.NewFailureLimiter(rdb, "ratelimit:login:fail:", login.MaxFailures, login.Window),
+		ratelimit.NewFailureLimiter(rdb, "ratelimit:login:email:", login.MaxFailures, login.Window),
+	)
 }
 
 func testPool(t *testing.T) *pgxpool.Pool {
@@ -64,11 +69,11 @@ func makeAccount(t *testing.T, ctx context.Context, accounts *postgres.AccountRe
 		t.Fatalf("create account: %v", err)
 	}
 	if phoneVerified {
-		now := time.Now().UTC()
-		a.PhoneVerifiedAt = &now
-		if err := accounts.Update(ctx, a); err != nil {
-			t.Fatalf("update account: %v", err)
+		verified, err := accounts.MarkPhoneVerified(ctx, a.ID, time.Now().UTC())
+		if err != nil {
+			t.Fatalf("verify phone: %v", err)
 		}
+		a = verified
 	}
 	return a
 }
@@ -77,7 +82,7 @@ func TestLoginSuccess(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	accounts := postgres.NewAccountRepo(pool)
-	svc := login.NewService(accounts, testLimiter(t))
+	svc := newLogin(t, accounts)
 
 	acc := makeAccount(t, ctx, accounts, true)
 
@@ -94,7 +99,7 @@ func TestLoginWrongPassword(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	accounts := postgres.NewAccountRepo(pool)
-	svc := login.NewService(accounts, testLimiter(t))
+	svc := newLogin(t, accounts)
 
 	acc := makeAccount(t, ctx, accounts, true)
 
@@ -108,7 +113,7 @@ func TestLoginUnknownEmail(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	accounts := postgres.NewAccountRepo(pool)
-	svc := login.NewService(accounts, testLimiter(t))
+	svc := newLogin(t, accounts)
 
 	_, err := svc.Login(ctx, fmt.Sprintf("nobody-%d@example.com", time.Now().UnixNano()), testPassword, "1.2.3.4")
 	if !apierr.Is(err, apierr.CodeUnauthenticated) {
@@ -120,12 +125,68 @@ func TestLoginUnverifiedPhone(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	accounts := postgres.NewAccountRepo(pool)
-	svc := login.NewService(accounts, testLimiter(t))
+	svc := newLogin(t, accounts)
 
 	acc := makeAccount(t, ctx, accounts, false)
 
 	_, err := svc.Login(ctx, acc.Email, testPassword, "1.2.3.4")
 	if !apierr.Is(err, apierr.CodeForbidden) {
 		t.Fatalf("want forbidden, got %v", err)
+	}
+}
+
+// racingAccounts wraps the real repo and runs onRead right after login's
+// GetByEmail returns, i.e. inside the ~250 ms bcrypt window.
+type racingAccounts struct {
+	*postgres.AccountRepo
+	onRead func()
+}
+
+func (r racingAccounts) GetByEmail(ctx context.Context, email string) (*domain.Account, error) {
+	a, err := r.AccountRepo.GetByEmail(ctx, email)
+	if err == nil && r.onRead != nil {
+		r.onRead()
+	}
+	return a, err
+}
+
+// H3: a password reset or change that lands between login's read and its
+// write must survive. Login used to write the whole row back, restoring the
+// old password_hash.
+func TestLoginDoesNotUndoConcurrentPasswordChange(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	accounts := postgres.NewAccountRepo(pool)
+	acc := makeAccount(t, ctx, accounts, true)
+
+	newHash, err := password.Hash("brandnew123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	racing := racingAccounts{AccountRepo: accounts, onRead: func() {
+		if err := accounts.UpdatePassword(ctx, acc.ID, newHash); err != nil {
+			t.Errorf("concurrent password change: %v", err)
+		}
+	}}
+	svc := newLogin(t, racing)
+
+	// Login with the old password succeeds (it was valid when read)...
+	if _, err := svc.Login(ctx, acc.Email, testPassword, "1.2.3.4"); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+
+	// ...but the new password is what is stored afterwards.
+	stored, err := accounts.GetByID(ctx, acc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.PasswordHash != newHash {
+		t.Fatal("login wrote back the stale password hash (H3)")
+	}
+	if !password.Verify(stored.PasswordHash, "brandnew123") {
+		t.Fatal("new password does not verify")
+	}
+	if stored.LastLoginAt == nil {
+		t.Fatal("last_login_at not stamped")
 	}
 }

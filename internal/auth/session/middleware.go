@@ -61,7 +61,10 @@ func RequireAuth(store *Store) func(http.Handler) http.Handler {
 	}
 }
 
-// ClientIP returns the client IP after chi RealIP middleware (host only, no port).
+// ClientIP returns the client IP (host only, no port). The server's ClientIP
+// middleware (internal/http/middleware) has already replaced RemoteAddr with
+// the address resolved from trusted proxies only, so this value cannot be set
+// by the client through X-Forwarded-For (H4).
 func ClientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

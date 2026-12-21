@@ -2,6 +2,9 @@ package config
 
 import (
 	"fmt"
+	"math"
+	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -11,12 +14,19 @@ import (
 	"github.com/itachi47/stampr-backend/internal/notify/template"
 )
 
+// Environments. ENV must be set to one of these explicitly (H9).
+const (
+	EnvDevelopment = "development"
+	EnvStaging     = "staging"
+	EnvProduction  = "production"
+)
+
 // Config holds runtime configuration loaded from the environment.
 //
-// The four core values (ENV, PORT, DATABASE_URL, REDIS_URL) are all that is
-// required. Every connection-tuning value is optional and falls back to the
-// production-sane default shown in Load. New settings (AWS, Razorpay, MSG91,
-// encryption keys, etc.) are added here step by step as their features land.
+// ENV, DATABASE_URL and REDIS_URL are always required. Outside development the
+// loader also fails closed (H9): real secrets, secure cookies, an explicit
+// CORS allow-list and real (non-fake) providers are required. Every
+// connection-tuning value is optional and falls back to the default in Load.
 type Config struct {
 	Env      string // development | staging | production
 	Port     string
@@ -71,6 +81,12 @@ type Config struct {
 	// Catalogue quote validity window (spec §5.5).
 	QuoteTTL time.Duration
 
+	// HTTP platform (M9, H4, H10).
+	CORSAllowedOrigins []string // exact browser origins allowed with credentials
+	TrustedProxyCIDRs  []string // proxies whose X-Forwarded-For is believed; empty = none
+	AllowFakeSMS       bool     // staging only: accept SMS_PROVIDER=fake
+	DisableRateLimits  bool     // development only: switch off per-route limits
+
 	// Document storage + antivirus adapters (ADR-005). Providers selected by
 	// STORAGE_PROVIDER / SCAN_PROVIDER; see internal/wiring.
 	StorageProvider         string // fake | s3
@@ -89,12 +105,16 @@ func Load() (*Config, error) {
 	// Local-dev convenience: populate from a .env file in the working directory
 	// if present. Never overrides variables already set in the environment.
 	loadDotEnv(".env")
+	return load(os.Getenv)
+}
 
+// load builds the config from getenv (os.Getenv in production; a map in tests).
+func load(getenv func(string) string) (*Config, error) {
 	var missing []string
 	var invalid []string
 
 	req := func(key string) string {
-		v := os.Getenv(key)
+		v := getenv(key)
 		if v == "" {
 			missing = append(missing, key)
 		}
@@ -102,14 +122,14 @@ func Load() (*Config, error) {
 	}
 
 	opt := func(key, def string) string {
-		if v := os.Getenv(key); v != "" {
+		if v := getenv(key); v != "" {
 			return v
 		}
 		return def
 	}
 
 	optInt := func(key string, def int) int {
-		v := os.Getenv(key)
+		v := getenv(key)
 		if v == "" {
 			return def
 		}
@@ -122,7 +142,7 @@ func Load() (*Config, error) {
 	}
 
 	optDur := func(key string, def time.Duration) time.Duration {
-		v := os.Getenv(key)
+		v := getenv(key)
 		if v == "" {
 			return def
 		}
@@ -135,7 +155,7 @@ func Load() (*Config, error) {
 	}
 
 	optBool := func(key string, def bool) bool {
-		v := os.Getenv(key)
+		v := getenv(key)
 		if v == "" {
 			return def
 		}
@@ -147,7 +167,17 @@ func Load() (*Config, error) {
 		return b
 	}
 
-	env := opt("ENV", "development")
+	// ENV has no default: a deployment that forgets it must not silently get
+	// development secrets and fake providers (H9).
+	env := strings.TrimSpace(getenv("ENV"))
+	switch env {
+	case EnvDevelopment, EnvStaging, EnvProduction:
+	case "":
+		return nil, fmt.Errorf("ENV must be set explicitly to %s, %s or %s", EnvDevelopment, EnvStaging, EnvProduction)
+	default:
+		return nil, fmt.Errorf("ENV=%q is not valid; set it to %s, %s or %s", env, EnvDevelopment, EnvStaging, EnvProduction)
+	}
+	dev := env == EnvDevelopment
 
 	cfg := &Config{
 		Env:      env,
@@ -158,8 +188,8 @@ func Load() (*Config, error) {
 		RedisURL:    req("REDIS_URL"),
 
 		// Postgres pool tuning (defaults mirror internal/db).
-		DBMaxConns:          int32(optInt("DB_MAX_CONNS", 10)),
-		DBMinConns:          int32(optInt("DB_MIN_CONNS", 2)),
+		DBMaxConns:          clampInt32(optInt("DB_MAX_CONNS", 10)),
+		DBMinConns:          clampInt32(optInt("DB_MIN_CONNS", 2)),
 		DBMaxConnLifetime:   optDur("DB_MAX_CONN_LIFETIME", time.Hour),
 		DBMaxConnIdleTime:   optDur("DB_MAX_CONN_IDLE_TIME", 30*time.Minute),
 		DBHealthCheckPeriod: optDur("DB_HEALTH_CHECK_PERIOD", time.Minute),
@@ -174,22 +204,24 @@ func Load() (*Config, error) {
 		RedisConnectTimeout: optDur("REDIS_CONNECT_TIMEOUT", 5*time.Second),
 
 		SMSProvider:        opt("SMS_PROVIDER", defaultSMSProvider(env)),
-		MSG91AuthKey:       os.Getenv("MSG91_AUTH_KEY"),
+		MSG91AuthKey:       getenv("MSG91_AUTH_KEY"),
 		MSG91SenderID:      opt("MSG91_SENDER_ID", ""),
-		MSG91FlowOverrides: loadMSG91FlowOverrides(),
+		MSG91FlowOverrides: loadMSG91FlowOverrides(getenv),
 
-		EmailProvider: opt("EMAIL_PROVIDER", "fake"),
+		// Fake email is the default only in development; elsewhere it must be
+		// chosen explicitly and is then refused below.
+		EmailProvider: opt("EMAIL_PROVIDER", defaultEmailProvider(env)),
 		EmailFrom:     opt("EMAIL_FROM", "no-reply@example.com"),
 
 		PaymentProvider:       opt("PAYMENT_PROVIDER", defaultPaymentProvider(env)),
-		RazorpayKeyID:         os.Getenv("RAZORPAY_KEY_ID"),
-		RazorpayKeySecret:     os.Getenv("RAZORPAY_KEY_SECRET"),
-		RazorpayWebhookSecret: os.Getenv("RAZORPAY_WEBHOOK_SECRET"),
+		RazorpayKeyID:         getenv("RAZORPAY_KEY_ID"),
+		RazorpayKeySecret:     getenv("RAZORPAY_KEY_SECRET"),
+		RazorpayWebhookSecret: getenv("RAZORPAY_WEBHOOK_SECRET"),
 
 		SessionCookieName:   opt("SESSION_COOKIE_NAME", session.CookieName),
-		SessionCookieDomain: os.Getenv("SESSION_COOKIE_DOMAIN"),
+		SessionCookieDomain: getenv("SESSION_COOKIE_DOMAIN"),
 		SessionTTL:          optDur("SESSION_TTL", 30*24*time.Hour),
-		SessionSecure:       optBool("SESSION_SECURE", env != "development"),
+		SessionSecure:       optBool("SESSION_SECURE", !dev),
 
 		QuoteTTL: optDur("QUOTE_TTL", 15*time.Minute),
 
@@ -200,15 +232,20 @@ func Load() (*Config, error) {
 		StorageQuarantineBucket: opt("STORAGE_QUARANTINE_BUCKET", "uploads-quarantine"),
 		MaxUploadBytes:          int64(optInt("MAX_UPLOAD_BYTES", 10<<20)),
 		DownloadURLTTL:          optDur("DOWNLOAD_URL_TTL", 15*time.Minute),
+
+		CORSAllowedOrigins: splitList(opt("CORS_ALLOWED_ORIGINS", defaultCORSOrigins(env))),
+		TrustedProxyCIDRs:  splitList(getenv("TRUSTED_PROXY_CIDRS")),
+		AllowFakeSMS:       optBool("ALLOW_FAKE_SMS", false),
+		DisableRateLimits:  optBool("DISABLE_RATE_LIMITS", false),
 	}
 
-	if v := os.Getenv("SESSION_SECRET"); v != "" {
-		if len(v) < 32 {
-			invalid = append(invalid, "SESSION_SECRET")
+	if v := getenv("SESSION_SECRET"); v != "" {
+		if len(v) < minSecretLen {
+			invalid = append(invalid, "SESSION_SECRET (must be at least 32 characters)")
 		} else {
 			cfg.SessionSecret = v
 		}
-	} else if env == "development" {
+	} else if dev {
 		cfg.SessionSecret = devSessionSecret
 	} else {
 		missing = append(missing, "SESSION_SECRET")
@@ -237,9 +274,9 @@ func Load() (*Config, error) {
 	}
 
 	// Field-encryption secrets: required outside development, dev-default locally.
-	cfg.FieldEncryptionKey = os.Getenv("FIELD_ENCRYPTION_KEY")
-	cfg.BlindIndexKey = os.Getenv("BLIND_INDEX_KEY")
-	if env == "development" {
+	cfg.FieldEncryptionKey = getenv("FIELD_ENCRYPTION_KEY")
+	cfg.BlindIndexKey = getenv("BLIND_INDEX_KEY")
+	if dev {
 		if cfg.FieldEncryptionKey == "" {
 			cfg.FieldEncryptionKey = devFieldEncryptionKey
 		}
@@ -255,52 +292,141 @@ func Load() (*Config, error) {
 		}
 	}
 
+	if err := validateOrigins(cfg.CORSAllowedOrigins, env); err != nil {
+		invalid = append(invalid, "CORS_ALLOWED_ORIGINS ("+err.Error()+")")
+	}
+	if err := validateCIDRs(cfg.TrustedProxyCIDRs); err != nil {
+		invalid = append(invalid, "TRUSTED_PROXY_CIDRS ("+err.Error()+")")
+	}
+
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("missing required env vars: %s", strings.Join(missing, ", "))
 	}
 	if len(invalid) > 0 {
 		return nil, fmt.Errorf("invalid env var values: %s", strings.Join(invalid, ", "))
 	}
+	if problems := cfg.unsafeOutsideDevelopment(); len(problems) > 0 {
+		return nil, fmt.Errorf("refusing to start with ENV=%s: %s", env, strings.Join(problems, "; "))
+	}
 
 	return cfg, nil
 }
 
+// unsafeOutsideDevelopment lists every setting that is only acceptable on a
+// developer machine (H9). Empty in development.
+func (c *Config) unsafeOutsideDevelopment() []string {
+	var p []string
+	if c.Env != EnvDevelopment && c.DisableRateLimits {
+		p = append(p, "DISABLE_RATE_LIMITS=true is allowed only in development")
+	}
+	if c.AllowFakeSMS && c.Env == EnvProduction {
+		p = append(p, "ALLOW_FAKE_SMS=true is allowed only in staging")
+	}
+	if c.Env == EnvDevelopment {
+		return p
+	}
+
+	for _, s := range []struct{ name, val, dev string }{
+		{"SESSION_SECRET", c.SessionSecret, devSessionSecret},
+		{"FIELD_ENCRYPTION_KEY", c.FieldEncryptionKey, devFieldEncryptionKey},
+		{"BLIND_INDEX_KEY", c.BlindIndexKey, devBlindIndexKey},
+	} {
+		if s.val == s.dev || strings.HasPrefix(strings.ToLower(s.val), "dev-only") {
+			p = append(p, s.name+" is a development default")
+		} else if len(s.val) < minSecretLen {
+			p = append(p, s.name+" must be at least 32 characters")
+		}
+	}
+	if c.FieldEncryptionKey != "" && c.FieldEncryptionKey == c.BlindIndexKey {
+		p = append(p, "FIELD_ENCRYPTION_KEY and BLIND_INDEX_KEY must differ")
+	}
+	if !c.SessionSecure {
+		p = append(p, "SESSION_SECURE=false (session cookies must be Secure)")
+	}
+
+	switch {
+	case c.SMSProvider != "fake":
+	case c.Env == EnvStaging && c.AllowFakeSMS:
+		// Staging-only allowance: OTPs are logged instead of sent.
+	default:
+		p = append(p, "SMS_PROVIDER=fake (allowed outside development only with ENV=staging and ALLOW_FAKE_SMS=true)")
+	}
+	for _, a := range []struct{ name, val string }{
+		{"EMAIL_PROVIDER", c.EmailProvider},
+		{"STORAGE_PROVIDER", c.StorageProvider},
+		{"SCAN_PROVIDER", c.ScanProvider},
+		{"PAYMENT_PROVIDER", c.PaymentProvider},
+	} {
+		switch a.val {
+		case "":
+			p = append(p, a.name+" must be set")
+		case "fake":
+			p = append(p, a.name+"=fake")
+		}
+	}
+	if len(c.CORSAllowedOrigins) == 0 {
+		p = append(p, "CORS_ALLOWED_ORIGINS must list the web app origins")
+	}
+	return p
+}
+
+// IsDev reports whether the app is running in development.
+func (c *Config) IsDev() bool {
+	return c.Env == EnvDevelopment
+}
+
 // IsProd reports whether the app is running in the production environment.
 func (c *Config) IsProd() bool {
-	return c.Env == "production"
+	return c.Env == EnvProduction
 }
 
 // defaultLogLevel is debug locally, info in staging/production.
 func defaultLogLevel(env string) string {
-	if env == "production" || env == "staging" {
+	if env == EnvProduction || env == EnvStaging {
 		return "info"
 	}
 	return "debug"
 }
 
+// defaultCORSOrigins is the local web/staff/Expo dev servers in development
+// and nothing elsewhere (CORS_ALLOWED_ORIGINS is then required).
+func defaultCORSOrigins(env string) string {
+	if env == EnvDevelopment {
+		return "http://localhost:3000,http://localhost:3001,http://localhost:8081,http://127.0.0.1:3000,http://127.0.0.1:3001"
+	}
+	return ""
+}
+
+func defaultEmailProvider(env string) string {
+	if env == EnvDevelopment {
+		return "fake"
+	}
+	return ""
+}
+
 func defaultSMSProvider(env string) string {
-	if env == "production" || env == "staging" {
+	if env == EnvProduction || env == EnvStaging {
 		return "msg91"
 	}
 	return "fake"
 }
 
 func defaultPaymentProvider(env string) string {
-	if env == "production" || env == "staging" {
+	if env == EnvProduction || env == EnvStaging {
 		return "razorpay"
 	}
 	return "fake"
 }
 
 func defaultStorageProvider(env string) string {
-	if env == "production" || env == "staging" {
+	if env == EnvProduction || env == EnvStaging {
 		return "s3"
 	}
 	return "fake"
 }
 
 func defaultScanProvider(env string) string {
-	if env == "production" || env == "staging" {
+	if env == EnvProduction || env == EnvStaging {
 		return "clamav"
 	}
 	return "fake"
@@ -308,24 +434,89 @@ func defaultScanProvider(env string) string {
 
 // loadMSG91FlowOverrides reads MSG91_FLOW_<KEY> env vars for each catalog entry.
 // MSG91_OTP_FLOW_ID is accepted as a legacy alias for MSG91_FLOW_OTP_SIGNUP.
-func loadMSG91FlowOverrides() map[template.Key]string {
+func loadMSG91FlowOverrides(getenv func(string) string) map[template.Key]string {
 	out := make(map[template.Key]string)
 	for _, tmpl := range template.AllSMS() {
-		if v := os.Getenv(template.EnvVarForKey(tmpl.Key)); v != "" {
+		if v := getenv(template.EnvVarForKey(tmpl.Key)); v != "" {
 			out[tmpl.Key] = v
 		}
 	}
-	if v := os.Getenv("MSG91_OTP_FLOW_ID"); v != "" {
+	if v := getenv("MSG91_OTP_FLOW_ID"); v != "" {
 		out[template.OTPSignup] = v
 	}
 	return out
 }
 
-const devSessionSecret = "dev-only-insecure-session-secret-32chars!"
+// minSecretLen is the shortest accepted secret (session signing, field keys).
+const minSecretLen = 32
+
+// splitList splits a comma-separated env value, dropping blanks.
+func splitList(v string) []string {
+	var out []string
+	for _, part := range strings.Split(v, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// validateOrigins checks CORS origins: scheme://host[:port] only, never "*"
+// (browsers forbid a wildcard with credentials, and we always send
+// credentials), and HTTPS only in production.
+func validateOrigins(origins []string, env string) error {
+	for _, o := range origins {
+		if o == "*" || strings.Contains(o, "*") {
+			return fmt.Errorf("%q: wildcards are not allowed with credentials", o)
+		}
+		u, err := url.Parse(o)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return fmt.Errorf("%q: want scheme://host[:port]", o)
+		}
+		if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+			return fmt.Errorf("%q: an origin has no path, query or credentials", o)
+		}
+		if env == EnvProduction && u.Scheme != "https" {
+			return fmt.Errorf("%q: production origins must be https", o)
+		}
+	}
+	return nil
+}
+
+// validateCIDRs checks TRUSTED_PROXY_CIDRS entries (CIDRs or bare IPs).
+func validateCIDRs(entries []string) error {
+	for _, e := range entries {
+		if strings.Contains(e, "/") {
+			if _, err := netip.ParsePrefix(e); err != nil {
+				return fmt.Errorf("%q is not a CIDR", e)
+			}
+			continue
+		}
+		if _, err := netip.ParseAddr(e); err != nil {
+			return fmt.Errorf("%q is not an IP or CIDR", e)
+		}
+	}
+	return nil
+}
+
+// clampInt32 converts a configured pool size without overflow.
+func clampInt32(n int) int32 {
+	switch {
+	case n > math.MaxInt32:
+		return math.MaxInt32
+	case n < 0:
+		return 0
+	}
+	return int32(n)
+}
+
+// Development-only secrets. Never accepted outside development (Load refuses
+// them), so they are not credentials.
+const devSessionSecret = "dev-only-insecure-session-secret-32chars!" // #nosec G101 -- dev-only default, refused outside development
 
 // Dev-only field-encryption secrets. Never used outside development (Load
 // requires real values for staging/production).
 const (
-	devFieldEncryptionKey = "dev-only-insecure-field-encryption-key"
-	devBlindIndexKey      = "dev-only-insecure-blind-index-key"
+	devFieldEncryptionKey = "dev-only-insecure-field-encryption-key" // #nosec G101 -- dev-only default, refused outside development
+	devBlindIndexKey      = "dev-only-insecure-blind-index-key"      // #nosec G101 -- dev-only default, refused outside development
 )

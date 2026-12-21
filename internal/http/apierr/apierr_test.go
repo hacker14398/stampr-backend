@@ -60,7 +60,9 @@ func TestCanonicalCodeStatuses(t *testing.T) {
 		{apierr.CodeValidationFailed, http.StatusBadRequest},
 		{apierr.CodeUnauthenticated, http.StatusUnauthorized},
 		{apierr.CodeForbidden, http.StatusForbidden},
+		{apierr.CodeOriginNotAllowed, http.StatusForbidden},
 		{apierr.CodeNotFound, http.StatusNotFound},
+		{apierr.CodeMethodNotAllowed, http.StatusMethodNotAllowed},
 		{apierr.CodeConflict, http.StatusConflict},
 		{apierr.CodeIdempotencyKeyReplay, http.StatusConflict},
 		{apierr.CodeRateLimited, http.StatusTooManyRequests},
@@ -70,5 +72,14 @@ func TestCanonicalCodeStatuses(t *testing.T) {
 	for _, tc := range cases {
 		err := &apierr.Error{Code: tc.code, Message: "x", Status: tc.status}
 		apierr.AssertCodeStatus(err.Code, err.Status)
+	}
+}
+
+func TestOriginNotAllowedAndMethodNotAllowed(t *testing.T) {
+	if e := apierr.OriginNotAllowed(""); e.Status != http.StatusForbidden || e.Code != apierr.CodeOriginNotAllowed {
+		t.Fatalf("origin_not_allowed: %+v", e)
+	}
+	if e := apierr.MethodNotAllowed(); e.Status != http.StatusMethodNotAllowed || e.Code != apierr.CodeMethodNotAllowed {
+		t.Fatalf("method_not_allowed: %+v", e)
 	}
 }

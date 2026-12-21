@@ -10,6 +10,42 @@ info:
     spec-first in the repo and synced one-way into Postman (YAML → Postman spec →
     generated collection). Endpoints are added here as they are built.
     See `docs/TECHNICAL-DESIGN.md` §6.
+
+
+    **Rules that apply to every endpoint**
+
+
+    - **Errors** use the `Error` envelope. Unknown routes return 404
+    `not_found`; a known route with the wrong method returns 405
+    `method_not_allowed`.
+
+    - **Request ids.** A client may send `X-Request-Id` (8–64 characters of
+    `A-Z a-z 0-9 . _ : -`); anything else is replaced by a server id. The id is
+    echoed in the `X-Request-Id` response header and in `error.request_id`.
+
+    - **CORS.** Only origins on the server's allow-list (`CORS_ALLOWED_ORIGINS`)
+    get CORS headers, always with `Access-Control-Allow-Credentials: true` and
+    never `*`. A preflight from any other origin gets 403 `origin_not_allowed`.
+    `Retry-After` and `X-Request-Id` are exposed to browser scripts.
+
+    - **CSRF.** `POST`, `PUT`, `PATCH` and `DELETE` with an `Origin` header
+    (or, failing that, a `Referer`) that is not on the allow-list get 403
+    `origin_not_allowed`. Outside development, a request that carries the
+    session cookie but neither header is also refused. Requests with
+    `Authorization: Bearer` (their cookies are ignored) and
+    `/api/v1/webhooks/*` are exempt.
+
+    - **Body size.** JSON bodies are capped at 1 MiB (document uploads at
+    `MAX_UPLOAD_BYTES` + 1 MiB); larger bodies get 413 `payload_too_large`.
+
+    - **Rate limits.** A throttled request gets 429 `rate_limited` with a
+    `Retry-After` header (seconds); see each endpoint for its limit.
+
+    - **Headers.** Every response carries `X-Content-Type-Options: nosniff`,
+    `X-Frame-Options: DENY`, `Referrer-Policy`, a restrictive
+    `Content-Security-Policy` and, outside development,
+    `Strict-Transport-Security`. Everything under `/api/v1` except the public
+    catalogue is `Cache-Control: no-store`.
   contact:
     name: Stampr Engineering
 
@@ -88,11 +124,48 @@ paths:
                   postgres: error
                   redis: ok
 
+  /openapi.yaml:
+    get:
+      tags: [System]
+      operationId: getOpenAPI
+      summary: This API contract
+      description: >
+        Serves this OpenAPI document (embedded in the binary at build time) so
+        clients can run contract tests against the deployed version.
+      responses:
+        "200":
+          description: The OpenAPI 3.1 document.
+          content:
+            application/yaml:
+              schema:
+                type: string
+
   /api/v1/auth/signup:
     post:
       tags: [Auth]
       operationId: postAuthSignup
       summary: Create account and send phone OTP
+      description: >
+        Creates the account and its consent records in one transaction, then
+        sends the phone OTP.
+
+
+        An account whose phone is not yet verified holds no claim on its email
+        or phone: signing up again with either replaces it (its consents and
+        codes are deleted). This is how a client retries after an SMS failure,
+        and it means nobody can block an email or phone by registering it and
+        never verifying. Once the phone is verified, the email and phone are
+        taken (409).
+
+
+        The 201 response sets an HttpOnly `signup_binding` cookie (path
+        `/api/v1/auth`, 30 minutes) that ties the new account to this browser
+        for `verify-otp`.
+
+
+        Limits: 3 signups per hour per IP. The OTP send counts against the
+        phone's budget shared with `/auth/otp/resend` (one per 30 s, five per
+        hour).
       requestBody:
         required: true
         content:
@@ -110,6 +183,11 @@ paths:
       responses:
         "201":
           description: Account created; OTP sent.
+          headers:
+            Set-Cookie:
+              description: "`signup_binding` cookie (HttpOnly, SameSite=Lax, 30 minutes)."
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -121,17 +199,34 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: Email or phone already in use.
+          description: Email or phone already belongs to a phone-verified account.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /api/v1/auth/verify-otp:
     post:
       tags: [Auth]
       operationId: postAuthVerifyOTP
       summary: Verify phone OTP
+      description: >
+        Verifies the signup OTP, marks the phone verified and logs the account
+        in (sets `user_session`, clears `signup_binding`). Only
+        `purpose=signup` is accepted; a password-change code is checked inside
+        `POST /auth/password/change`.
+
+
+        Each call uses one of the code's 5 attempts before the code is compared,
+        so parallel guesses cannot exceed the cap. If the request carries a
+        `signup_binding` cookie and the code belongs to a different signup
+        (someone signed up again with this phone), the answer is 409 and the
+        caller must sign up again.
+
+
+        Limit: 10 requests per hour per phone.
       requestBody:
         required: true
         content:
@@ -144,7 +239,7 @@ paths:
               purpose: signup
       responses:
         "200":
-          description: OTP verified; sets user_session cookie when purpose=signup.
+          description: OTP verified; sets the user_session cookie.
           content:
             application/json:
               schema:
@@ -156,17 +251,63 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "404":
-          description: No active OTP.
+          description: No active OTP (never issued, expired, consumed or out of attempts).
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: Too many incorrect OTP attempts.
+          description: >
+            Too many incorrect OTP attempts, or the code belongs to a different
+            signup than the one bound to this browser.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /api/v1/auth/otp/resend:
+    post:
+      tags: [Auth]
+      operationId: postAuthOTPResend
+      summary: Resend the signup OTP
+      description: >
+        Sends a new signup code to a phone with a pending (unverified) signup
+        and invalidates the previous code. The answer is the same 200 whether
+        or not such a signup exists, so it cannot be used to discover
+        registered phones.
+
+
+        Limits, per phone: one send per 30 seconds and five per hour, shared
+        with signup. Inside either limit the answer is 429 with Retry-After.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResendOTPRequest"
+            example:
+              phone: "+919876543210"
+              purpose: signup
+      responses:
+        "200":
+          description: Accepted. A code is sent if the phone has a pending signup.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResendOTPResponse"
+              example:
+                otp_sent_at: "2026-01-02T03:04:05Z"
+                resend_available_at: "2026-01-02T03:04:35Z"
+        "400":
+          description: Validation failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /api/v1/auth/login:
     post:
@@ -177,9 +318,11 @@ paths:
         Authenticates by email + password and sets the user_session cookie.
         Wrong email and wrong password both return 401 with the same message
         (no account enumeration). Login is blocked until the phone is verified.
-        Rate-limited to 5 failed attempts per 15 minutes per email+IP; once
-        tripped the caller is locked out for the rest of the window and gets a
-        429 with a Retry-After header.
+        Rate-limited to 5 failed attempts per 15 minutes per email+IP and,
+        separately, per email from any IP; once either trips, login for that
+        email is locked for the rest of the window and gets a 429 with a
+        Retry-After header. Unknown emails are throttled and timed the same as
+        real ones.
       requestBody:
         required: true
         content:
@@ -243,8 +386,13 @@ paths:
       summary: Request a password reset
       description: >
         Starts the forgot-password flow. Always returns 200 regardless of
-        whether the email is registered (no account enumeration). If the
-        account exists, a single-use reset token (valid 30 minutes) is emailed.
+        whether the email is registered (no account enumeration); the lookup
+        and the email happen after the response, so the response time does
+        not reveal it either. If the account exists, a single-use reset token
+        (valid 30 minutes) is emailed.
+
+
+        Limit: 3 requests per hour per IP and email.
       requestBody:
         required: true
         content:
@@ -266,6 +414,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /api/v1/auth/password/reset/confirm:
     post:
@@ -275,6 +425,9 @@ paths:
       description: >
         Completes the forgot-password flow with the emailed token and a new
         password. Consumes the token and revokes all of the account's sessions.
+
+
+        Limit: 5 requests per 15 minutes per IP.
       requestBody:
         required: true
         content:
@@ -297,6 +450,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /api/v1/auth/password/change:
     post:
@@ -309,6 +464,10 @@ paths:
         (`confirm`) supplies the current password, new password, and OTP; on
         success the password is changed and all *other* sessions are revoked
         (the calling session stays active).
+
+
+        `initiate` is limited by the phone's OTP budget for password change:
+        one code per 30 seconds and five per hour.
       requestBody:
         required: true
         content:
@@ -347,6 +506,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 
   /api/v1/me:
     get:
@@ -1701,7 +1862,8 @@ components:
               type: string
               description: >
                 Canonical error code: validation_failed, unauthenticated,
-                forbidden, not_found, conflict, idempotency_key_replay,
+                forbidden, origin_not_allowed, not_found, method_not_allowed,
+                conflict, idempotency_key_replay, payload_too_large,
                 rate_limited, dependency_failure, internal_error.
             message:
               type: string
@@ -1738,6 +1900,8 @@ components:
         password:
           type: string
           minLength: 8
+          maxLength: 72
+          description: 8 to 72 bytes (bcrypt's input limit).
           example: supersecret123
         business_legal_name:
           type: string
@@ -1797,8 +1961,36 @@ components:
           example: "123456"
         purpose:
           type: string
-          enum: [signup, password_change]
+          description: >
+            Only signup. Password-change codes are verified by
+            POST /auth/password/change (action=confirm).
+          enum: [signup]
           example: signup
+
+    ResendOTPRequest:
+      type: object
+      required: [phone, purpose]
+      properties:
+        phone:
+          type: string
+          description: E.164 format (e.g. +919876543210)
+          example: "+919876543210"
+        purpose:
+          type: string
+          enum: [signup]
+          example: signup
+
+    ResendOTPResponse:
+      type: object
+      required: [otp_sent_at, resend_available_at]
+      properties:
+        otp_sent_at:
+          type: string
+          format: date-time
+        resend_available_at:
+          type: string
+          format: date-time
+          description: Earliest time the next resend will be accepted.
 
     VerifyOTPResponse:
       type: object
@@ -1808,7 +2000,7 @@ components:
           type: boolean
         session_id:
           type: string
-          description: Present when purpose=signup (session created).
+          description: The new session's id (also set as the user_session cookie).
 
     LoginRequest:
       type: object
@@ -1862,6 +2054,8 @@ components:
         new_password:
           type: string
           minLength: 8
+          maxLength: 72
+          description: 8 to 72 bytes (bcrypt's input limit).
 
     PasswordResetConfirmResponse:
       type: object
@@ -1884,7 +2078,8 @@ components:
         new_password:
           type: string
           minLength: 8
-          description: Required when action=confirm.
+          maxLength: 72
+          description: Required when action=confirm. 8 to 72 bytes.
         otp_code:
           type: string
           pattern: "^[0-9]{6}$"
@@ -2672,3 +2867,26 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/ApplicantDocument"
+
+  responses:
+    RateLimited:
+      description: Too many requests; retry after the number of seconds in Retry-After.
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: rate_limited
+              message: too many requests; try again later
+              request_id: req_7m3kq2xw9d4rbtz6vh5ycn8pfa
+
+  headers:
+    RetryAfter:
+      description: Seconds until the request may be retried.
+      schema:
+        type: integer
+        minimum: 1

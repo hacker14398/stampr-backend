@@ -90,12 +90,13 @@ func (s *Service) Update(ctx context.Context, accountID uuid.UUID, in UpdateInpu
 			[]apierr.FieldDetail{{Field: "business_address", Issue: "not allowed for individual accounts"}})
 	}
 
-	// Apply the business-address edit (persisted immediately).
+	// Apply the business-address edit (persisted immediately). Targeted write:
+	// only business_address changes, never fields read above (H3).
 	if in.SetBusinessAddress {
-		account.BusinessAddress = in.BusinessAddress
-		if err := s.accounts.Update(ctx, account); err != nil {
+		if err := s.accounts.UpdateBusinessAddress(ctx, account.ID, in.BusinessAddress); err != nil {
 			return nil, mapUpdateErr(err)
 		}
+		account.BusinessAddress = in.BusinessAddress
 	}
 
 	res := &UpdateResult{Account: account}
@@ -141,11 +142,11 @@ func (s *Service) ConfirmEmailChange(ctx context.Context, accountID uuid.UUID, t
 	}
 
 	now := time.Now().UTC()
-	account.Email = row.NewEmail
-	account.EmailVerifiedAt = &now
-	if err := s.accounts.Update(ctx, account); err != nil {
+	if err := s.accounts.UpdateEmail(ctx, account.ID, row.NewEmail, now); err != nil {
 		return nil, mapUpdateErr(err)
 	}
+	account.Email = row.NewEmail
+	account.EmailVerifiedAt = &now
 
 	if err := s.tokens.Consume(ctx, row.ID, now); err != nil {
 		return nil, err

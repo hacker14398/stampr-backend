@@ -90,20 +90,26 @@ func (r *OTPRepo) Consume(ctx context.Context, id uuid.UUID, consumedAt time.Tim
 	return nil
 }
 
-func (r *OTPRepo) IncrementAttempts(ctx context.Context, id uuid.UUID) error {
-	const q = `
-		UPDATE otp_codes SET attempts = attempts + 1
-		WHERE id = $1::uuid AND consumed_at IS NULL
-		RETURNING id::text`
-	var idStr string
-	err := r.pool.QueryRow(ctx, q, id.String()).Scan(&idStr)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return repo.ErrNotFound
-		}
-		return err
-	}
-	return nil
+// ClaimAttempt increments attempts on the newest active OTP before the caller
+// compares the code. FOR UPDATE serialises concurrent claims on the same row,
+// and the outer predicate re-checks attempts < max_attempts against the locked
+// row version, so at most max_attempts claims can ever succeed (M2).
+func (r *OTPRepo) ClaimAttempt(ctx context.Context, phone string, purpose domain.OTPPurpose) (*domain.OTPCode, error) {
+	q := `UPDATE otp_codes SET attempts = attempts + 1
+		WHERE id = (
+			SELECT id FROM otp_codes
+			WHERE phone = $1 AND purpose = $2
+			  AND consumed_at IS NULL
+			  AND expires_at > now()
+			  AND attempts < max_attempts
+			ORDER BY created_at DESC
+			LIMIT 1
+			FOR UPDATE
+		)
+		  AND consumed_at IS NULL
+		  AND attempts < max_attempts
+		RETURNING ` + otpColumns
+	return scanOTP(r.pool.QueryRow(ctx, q, phone, string(purpose)))
 }
 
 func (r *OTPRepo) InvalidateActive(ctx context.Context, phone string, purpose domain.OTPPurpose, consumedAt time.Time) error {
