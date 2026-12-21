@@ -8,6 +8,7 @@ package booking
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -159,7 +160,11 @@ type UpdateInput struct {
 	ApplicantIDs    []uuid.UUID
 }
 
-// UpdateDraft re-prices and replaces a draft booking's applications.
+// UpdateDraft re-prices a draft booking and applies the patch. Applications
+// are kept per applicant (same id, documents and history) with their fees
+// updated in place; added applicants get a new application and dropped ones
+// are removed (review H6). The write is refused if the booking left draft or
+// changed after it was read here.
 func (s *Service) UpdateDraft(ctx context.Context, accountID, id uuid.UUID, in UpdateInput) (*Result, error) {
 	current, err := s.bookings.GetByID(ctx, accountID, id)
 	if err != nil {
@@ -203,29 +208,31 @@ func (s *Service) UpdateDraft(ctx context.Context, accountID, id uuid.UUID, in U
 		return nil, err
 	}
 	b.ID = current.ID
-	if err := s.bookings.ReplaceDraft(ctx, b, apps); err != nil {
+	// The repo re-checks draft status and current.UpdatedAt under the booking
+	// lock, so an edit racing order creation (or another edit) is refused
+	// rather than applied to a booking in checkout (review C3).
+	if err := s.bookings.UpdateDraft(ctx, b, apps, current.UpdatedAt); err != nil {
+		switch {
+		case errors.Is(err, repo.ErrInvalidState):
+			return nil, apierr.Conflict("booking is not editable")
+		case errors.Is(err, repo.ErrStale):
+			return nil, apierr.Conflict("booking was changed by another request; reload it and retry")
+		}
 		return nil, mapConflict(err)
 	}
 	return &Result{Booking: b, Applications: apps}, nil
 }
 
-// Cancel cancels one of the account's bookings if its state allows it.
+// Cancel cancels one of the account's bookings if its state allows it. The
+// booking, its applications and any open payment order change together in one
+// transaction (review H1, D13).
 func (s *Service) Cancel(ctx context.Context, accountID, id uuid.UUID, reason string) (*domain.Booking, error) {
-	b, err := s.bookings.GetByID(ctx, accountID, id)
+	b, err := s.bookings.Cancel(ctx, accountID, id, reason)
 	if err != nil {
-		return nil, mapNotFound(err)
-	}
-	if err := state.Booking.Can(string(b.Status), string(domain.BookingStatusCancelled), state.ActorAccount, reason); err != nil {
-		// From the account's view, a disallowed cancel is a state conflict.
-		return nil, apierr.Conflict("booking cannot be cancelled in its current state")
-	}
-	now := time.Now().UTC()
-	b.Status = domain.BookingStatusCancelled
-	b.CancelledAt = &now
-	if reason != "" {
-		b.CancellationReason = &reason
-	}
-	if err := s.bookings.Update(ctx, b); err != nil {
+		if errors.Is(err, repo.ErrInvalidState) {
+			// From the account's view, a disallowed cancel is a state conflict.
+			return nil, apierr.Conflict("booking cannot be cancelled in its current state")
+		}
 		return nil, mapNotFound(err)
 	}
 	return b, nil
@@ -293,12 +300,17 @@ func (s *Service) price(ctx context.Context, accountID uuid.UUID, in CreateInput
 		Status:                 domain.BookingStatusDraft,
 	}
 
+	// Each application stores its net fees: the service fee less its share of
+	// the group discount, so the fees sum exactly to the booking total and a
+	// per-application refund never exceeds what was paid (review H7).
 	apps := make([]*domain.Application, 0, len(in.ApplicantIDs))
+	var sum int64
 	for i, aid := range in.ApplicantIDs {
 		li := quote.LineItems[i]
+		sum += li.NetServiceFeePaise() + li.EmbassyFeePaise
 		apps = append(apps, &domain.Application{
 			ApplicantID:            aid,
-			ServiceFeePaise:        li.ServiceFeePaise,
+			ServiceFeePaise:        li.NetServiceFeePaise(),
 			EmbassyFeePaise:        li.EmbassyFeePaise,
 			DestinationCountryCode: vt.CountryCode,
 			VisaTypeID:             vt.ID,
@@ -306,6 +318,9 @@ func (s *Service) price(ctx context.Context, accountID uuid.UUID, in CreateInput
 			InternalStatus:         domain.AppStatusDraft,
 			UserFacingStatus:       state.UserFacing(domain.AppStatusDraft),
 		})
+	}
+	if sum != b.TotalAmountPaise {
+		return nil, nil, fmt.Errorf("booking pricing: application fees sum to %d, total is %d", sum, b.TotalAmountPaise)
 	}
 	return b, apps, nil
 }
@@ -340,8 +355,11 @@ func mapNotFound(err error) error {
 }
 
 func mapConflict(err error) error {
-	if errors.Is(err, repo.ErrConflict) {
+	if errors.Is(err, repo.ErrActiveApplication) {
 		return apierr.Conflict("an applicant already has an active application for this destination and visa type")
+	}
+	if errors.Is(err, repo.ErrConflict) {
+		return apierr.Conflict("booking conflicts with its current state; reload it and retry")
 	}
 	return mapNotFound(err)
 }

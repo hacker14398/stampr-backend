@@ -9,6 +9,8 @@ package catalogue
 import (
 	"context"
 	"errors"
+	"math/bits"
+	"sort"
 	"time"
 
 	"github.com/itachi47/stampr-backend/internal/domain"
@@ -122,12 +124,23 @@ type QuoteInput struct {
 	Applicants      []QuoteApplicant
 }
 
-// QuoteLineItem is the per-applicant fee breakdown.
+// QuoteLineItem is the per-applicant fee breakdown. ServiceFeePaise and
+// TotalPaise are list prices; GroupDiscountPaise is this line's share of the
+// quote's group discount, so the lines' net amounts sum exactly to the quote
+// total.
 type QuoteLineItem struct {
-	AgeBand         domain.AgeBand
-	ServiceFeePaise int64
-	EmbassyFeePaise int64
-	TotalPaise      int64
+	AgeBand            domain.AgeBand
+	ServiceFeePaise    int64
+	EmbassyFeePaise    int64
+	TotalPaise         int64
+	GroupDiscountPaise int64
+}
+
+// NetServiceFeePaise is the service fee after this line's discount share: the
+// amount a booking locks onto the application (and the most a per-application
+// refund can return).
+func (li QuoteLineItem) NetServiceFeePaise() int64 {
+	return li.ServiceFeePaise - li.GroupDiscountPaise
 }
 
 // QuoteResult is a priced quote. All amounts are in paise.
@@ -197,9 +210,54 @@ func (s *Service) Quote(ctx context.Context, countryCode, code string, in QuoteI
 
 	if discountPercent > 0 {
 		res.GroupDiscountPaise = serviceFeeTotal * int64(discountPercent) / 100
+		weights := make([]int64, len(res.LineItems))
+		for i, li := range res.LineItems {
+			weights[i] = li.ServiceFeePaise
+		}
+		for i, share := range allocate(res.GroupDiscountPaise, weights) {
+			res.LineItems[i].GroupDiscountPaise = share
+		}
 	}
 	res.TotalPaise = res.SubtotalPaise - res.GroupDiscountPaise
 	return res, nil
+}
+
+// allocate splits amount across lines in proportion to weights, in whole
+// paise, by the largest-remainder method: each line gets the floor of its
+// exact share, and the paise left over go one each to the lines with the
+// largest remainders (ties to the earlier line). The shares sum exactly to
+// amount, and no share exceeds its weight when amount <= sum(weights). The
+// result depends only on the inputs and their order, so re-pricing the same
+// booking gives the same split.
+func allocate(amount int64, weights []int64) []int64 {
+	shares := make([]int64, len(weights))
+	var total uint64
+	for _, w := range weights {
+		total += uint64(w)
+	}
+	if amount <= 0 || total == 0 {
+		return shares
+	}
+	type rem struct {
+		i int
+		r uint64
+	}
+	rems := make([]rem, len(weights))
+	var given int64
+	for i, w := range weights {
+		// amount*w/total in 128 bits, so large fees cannot overflow.
+		hi, lo := bits.Mul64(uint64(amount), uint64(w))
+		q, r := bits.Div64(hi, lo, total)
+		shares[i] = int64(q)
+		given += int64(q)
+		rems[i] = rem{i, r}
+	}
+	sort.SliceStable(rems, func(a, b int) bool { return rems[a].r > rems[b].r })
+	for k := 0; given < amount; k++ {
+		shares[rems[k].i]++
+		given++
+	}
+	return shares
 }
 
 // bestPricingMatch returns the most specific active pricing row for one

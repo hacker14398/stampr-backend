@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/itachi47/stampr-backend/internal/domain"
 	"github.com/itachi47/stampr-backend/internal/repo"
+	"github.com/itachi47/stampr-backend/internal/state"
 )
 
 // BookingRepo is a Postgres-backed repo.BookingRepo. Booking creation is the
@@ -47,52 +49,195 @@ func (r *BookingRepo) Create(ctx context.Context, b *domain.Booking, apps []*dom
 	}
 	defer tx.Rollback(ctx)
 
+	ids := make([]string, len(apps))
+	for i, a := range apps {
+		ids[i] = a.ApplicantID.String()
+	}
+	if err := refuseActiveApplicants(ctx, tx, ids, b.DestinationCountryCode, b.VisaTypeID.String(), ""); err != nil {
+		return err
+	}
+
 	if err := insertBooking(ctx, tx, b); err != nil {
 		return mapWriteErr(err)
 	}
 	for _, a := range apps {
 		a.BookingID = b.ID
 		if err := insertApplication(ctx, tx, a, b.AccountID); err != nil {
-			return mapWriteErr(err)
+			return mapAppWriteErr(err)
 		}
 	}
 	return tx.Commit(ctx)
 }
 
-func (r *BookingRepo) ReplaceDraft(ctx context.Context, b *domain.Booking, apps []*domain.Application) error {
+func (r *BookingRepo) UpdateDraft(ctx context.Context, b *domain.Booking, apps []*domain.Application, expectedUpdatedAt time.Time) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 
-	const updateQ = `
-		UPDATE bookings SET
-			processing_speed = $3::processing_speed, validity_label = $4, entry_type = $5::entry_type,
-			total_amount_paise = $6
-		WHERE id = $1::uuid AND account_id = $2::uuid
-		RETURNING updated_at`
-	err = tx.QueryRow(ctx, updateQ,
-		b.ID.String(), b.AccountID.String(), string(b.ProcessingSpeed),
-		b.ValidityLabel, entryArg(b.EntryType), b.TotalAmountPaise,
-	).Scan(&b.UpdatedAt)
+	// Lock the booking: order creation locks it too, so an edit and a payment
+	// start serialize, and an edit can never land after checkout began (C3).
+	cur, err := lockBooking(ctx, tx, b.ID.String(), &b.AccountID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return repo.ErrNotFound
-		}
-		return mapWriteErr(err)
-	}
-
-	if _, err := tx.Exec(ctx, `DELETE FROM applications WHERE booking_id = $1::uuid`, b.ID.String()); err != nil {
 		return err
 	}
+	if cur.Status != domain.BookingStatusDraft {
+		return fmt.Errorf("%w: booking is %s", repo.ErrInvalidState, cur.Status)
+	}
+	if !cur.UpdatedAt.Equal(expectedUpdatedAt) {
+		return fmt.Errorf("%w: booking %s was modified concurrently", repo.ErrStale, b.ID)
+	}
+
+	current, err := lockBookingApps(ctx, tx, b.ID.String())
+	if err != nil {
+		return err
+	}
+	byApplicant := make(map[string]lockedApp, len(current))
+	for _, a := range current {
+		byApplicant[a.applicantID] = a
+	}
+	wanted := make(map[string]bool, len(apps))
+	var added []string
 	for _, a := range apps {
-		a.BookingID = b.ID
-		if err := insertApplication(ctx, tx, a, b.AccountID); err != nil {
-			return mapWriteErr(err)
+		id := a.ApplicantID.String()
+		wanted[id] = true
+		if _, ok := byApplicant[id]; !ok {
+			added = append(added, id)
 		}
 	}
+	if err := refuseActiveApplicants(ctx, tx, added, cur.DestinationCountryCode, cur.VisaTypeID.String(), b.ID.String()); err != nil {
+		return err
+	}
+
+	// Dropped applicants: delete their applications. Only a draft application
+	// of a draft booking may be removed (its documents and history go with it).
+	for _, a := range current {
+		if wanted[a.applicantID] {
+			continue
+		}
+		if a.status != domain.AppStatusDraft {
+			return fmt.Errorf("%w: application %s is %s", repo.ErrInvalidState, a.id, a.status)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM applications WHERE id = $1::uuid`, a.id); err != nil {
+			return err
+		}
+	}
+
+	updated, err := scanBooking(tx.QueryRow(ctx, `
+		UPDATE bookings SET
+			processing_speed = $2::processing_speed, validity_label = $3, entry_type = $4::entry_type,
+			total_amount_paise = $5
+		WHERE id = $1::uuid
+		RETURNING `+bookingColumns,
+		b.ID.String(), string(b.ProcessingSpeed), b.ValidityLabel, entryArg(b.EntryType), b.TotalAmountPaise,
+	))
+	if err != nil {
+		return mapWriteErr(err)
+	}
+	*b = *updated
+
+	// Kept applicants keep their application (id, documents, history); only
+	// the re-priced fees and the denormalized speed change. New applicants get
+	// a new draft application.
+	for _, a := range apps {
+		a.BookingID = b.ID
+		existing, ok := byApplicant[a.ApplicantID.String()]
+		if !ok {
+			if err := insertApplication(ctx, tx, a, b.AccountID); err != nil {
+				return mapAppWriteErr(err)
+			}
+			continue
+		}
+		if existing.status != domain.AppStatusDraft {
+			return fmt.Errorf("%w: application %s is %s", repo.ErrInvalidState, existing.id, existing.status)
+		}
+		var idStr, internal, userFacing string
+		if err := tx.QueryRow(ctx, `
+			UPDATE applications SET
+				service_fee_paise = $2, embassy_fee_paise = $3, processing_speed = $4::processing_speed
+			WHERE id = $1::uuid
+			RETURNING id::text, internal_status, user_facing_status, created_at, updated_at`,
+			existing.id, a.ServiceFeePaise, a.EmbassyFeePaise, string(a.ProcessingSpeed),
+		).Scan(&idStr, &internal, &userFacing, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			return mapWriteErr(err)
+		}
+		if a.ID, err = uuid.Parse(idStr); err != nil {
+			return fmt.Errorf("parse application id: %w", err)
+		}
+		a.InternalStatus = domain.ApplicationInternalStatus(internal)
+		a.UserFacingStatus = domain.ApplicationUserFacingStatus(userFacing)
+	}
 	return tx.Commit(ctx)
+}
+
+func (r *BookingRepo) Cancel(ctx context.Context, accountID, id uuid.UUID, reason string) (*domain.Booking, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	b, err := lockBooking(ctx, tx, id.String(), &accountID)
+	if err != nil {
+		return nil, err
+	}
+	if err := state.Booking.Can(string(b.Status), string(domain.BookingStatusCancelled), state.ActorAccount, reason); err != nil {
+		return nil, fmt.Errorf("%w: %w", repo.ErrInvalidState, err)
+	}
+	b, err = scanBooking(tx.QueryRow(ctx, `
+		UPDATE bookings SET
+			status = 'cancelled'::booking_status, cancelled_at = now(), cancellation_reason = $3
+		WHERE id = $1::uuid AND status = $2::booking_status
+		RETURNING `+bookingColumns,
+		b.ID.String(), string(b.Status), nullIfEmpty(reason),
+	))
+	if err != nil {
+		return nil, err // the row is locked, so a status change here is impossible
+	}
+
+	// Cancel every application with the booking (D13), each validated by the
+	// application machine; an already-cancelled one is left as is.
+	apps, err := lockBookingApps(ctx, tx, b.ID.String())
+	if err != nil {
+		return nil, err
+	}
+	by := accountActor(accountID)
+	for i := range apps {
+		if apps[i].status == domain.AppStatusCancelled {
+			continue
+		}
+		if err := transitionApp(ctx, tx, &apps[i], domain.AppStatusCancelled, by, reason); err != nil {
+			return nil, err
+		}
+	}
+
+	// Void the open order so a late capture on it is flagged for refund
+	// instead of paying a cancelled booking (H1).
+	if err := voidOpenPayments(ctx, tx, b.ID.String(), uuid.Nil, "voided: booking cancelled"); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// refuseActiveApplicants returns ErrActiveApplication if any of applicantIDs
+// already has a post-payment active application for the destination + visa
+// type (spec 05 POST /bookings 409). Drafts and in-checkout applications on
+// other bookings do not block a new draft (D13); the clash with an
+// in-checkout one surfaces when this booking starts payment.
+func refuseActiveApplicants(ctx context.Context, tx pgx.Tx, applicantIDs []string, country, visaTypeID, excludeBookingID string) error {
+	busy, err := applicantsBusy(ctx, tx, applicantIDs, country, visaTypeID, state.ActiveStatuses, excludeBookingID)
+	if err != nil {
+		return err
+	}
+	if busy {
+		return repo.ErrActiveApplication
+	}
+	return nil
 }
 
 func (r *BookingRepo) GetByID(ctx context.Context, accountID, id uuid.UUID) (*domain.Booking, error) {
@@ -117,27 +262,6 @@ func (r *BookingRepo) ListByAccount(ctx context.Context, accountID uuid.UUID) ([
 		out = append(out, b)
 	}
 	return out, rows.Err()
-}
-
-func (r *BookingRepo) Update(ctx context.Context, b *domain.Booking) error {
-	const q = `
-		UPDATE bookings SET
-			status = $3::booking_status, cancelled_at = $4, cancellation_reason = $5,
-			total_amount_paise = $6, processing_speed = $7::processing_speed,
-			validity_label = $8, entry_type = $9::entry_type
-		WHERE id = $1::uuid AND account_id = $2::uuid
-		RETURNING updated_at`
-	err := r.pool.QueryRow(ctx, q,
-		b.ID.String(), b.AccountID.String(), string(b.Status), b.CancelledAt, b.CancellationReason,
-		b.TotalAmountPaise, string(b.ProcessingSpeed), b.ValidityLabel, entryArg(b.EntryType),
-	).Scan(&b.UpdatedAt)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return repo.ErrNotFound
-		}
-		return mapWriteErr(err)
-	}
-	return nil
 }
 
 func (r *BookingRepo) ListApplications(ctx context.Context, accountID, bookingID uuid.UUID) ([]*domain.Application, error) {
@@ -270,8 +394,13 @@ func insertBooking(ctx context.Context, q querier, b *domain.Booking) error {
 }
 
 // insertApplication inserts a and logs its initial state to
-// application_state_history, attributed to the creating account.
+// application_state_history, attributed to the creating account. Every
+// application starts in draft (spec §4.1); later states are reached only
+// through validated transitions.
 func insertApplication(ctx context.Context, q querier, a *domain.Application, accountID uuid.UUID) error {
+	if a.InternalStatus != domain.AppStatusDraft || a.UserFacingStatus != state.UserFacing(domain.AppStatusDraft) {
+		return fmt.Errorf("%w: a new application must start in draft, not %s", repo.ErrInvalidState, a.InternalStatus)
+	}
 	const sql = `
 		INSERT INTO applications (
 			booking_id, applicant_id, service_fee_paise, embassy_fee_paise,
@@ -312,39 +441,47 @@ func entryArg(e *domain.EntryType) any {
 }
 
 func scanBooking(row pgx.Row) (*domain.Booking, error) {
-	var (
-		b       domain.Booking
-		idStr   string
-		acctStr string
-		vtStr   string
-		speed   string
-		entry   *string
-		status  string
-	)
-	err := row.Scan(
-		&idStr, &acctStr, &b.DestinationCountryCode, &vtStr, &speed, &b.ValidityLabel, &entry,
-		&b.TotalAmountPaise, &b.Currency, &status, &b.CancelledAt, &b.CancellationReason,
-		&b.CreatedAt, &b.UpdatedAt,
-	)
-	if err != nil {
+	var br bookingRow
+	if err := row.Scan(br.targets()...); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, repo.ErrNotFound
 		}
 		return nil, err
 	}
-	if b.ID, err = uuid.Parse(idStr); err != nil {
+	return br.booking()
+}
+
+// bookingRow is the scan target for bookingColumns.
+type bookingRow struct {
+	b                                    domain.Booking
+	id, account, visaType, speed, status string
+	entry                                *string
+}
+
+func (r *bookingRow) targets() []any {
+	return []any{
+		&r.id, &r.account, &r.b.DestinationCountryCode, &r.visaType, &r.speed, &r.b.ValidityLabel, &r.entry,
+		&r.b.TotalAmountPaise, &r.b.Currency, &r.status, &r.b.CancelledAt, &r.b.CancellationReason,
+		&r.b.CreatedAt, &r.b.UpdatedAt,
+	}
+}
+
+func (r *bookingRow) booking() (*domain.Booking, error) {
+	b := r.b
+	var err error
+	if b.ID, err = uuid.Parse(r.id); err != nil {
 		return nil, fmt.Errorf("parse booking id: %w", err)
 	}
-	if b.AccountID, err = uuid.Parse(acctStr); err != nil {
+	if b.AccountID, err = uuid.Parse(r.account); err != nil {
 		return nil, fmt.Errorf("parse account id: %w", err)
 	}
-	if b.VisaTypeID, err = uuid.Parse(vtStr); err != nil {
+	if b.VisaTypeID, err = uuid.Parse(r.visaType); err != nil {
 		return nil, fmt.Errorf("parse visa_type id: %w", err)
 	}
-	b.ProcessingSpeed = domain.ProcessingSpeed(speed)
-	b.Status = domain.BookingStatus(status)
-	if entry != nil {
-		et := domain.EntryType(*entry)
+	b.ProcessingSpeed = domain.ProcessingSpeed(r.speed)
+	b.Status = domain.BookingStatus(r.status)
+	if r.entry != nil {
+		et := domain.EntryType(*r.entry)
 		b.EntryType = &et
 	}
 	return &b, nil

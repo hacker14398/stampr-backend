@@ -830,7 +830,11 @@ paths:
       summary: Create a draft booking
       description: >
         Creates a draft booking with one application per applicant. Fees are
-        computed from the catalogue pricing and locked onto each application.
+        computed from the catalogue pricing and locked onto each application
+        net of its share of any group discount, so the applications' fees sum
+        exactly to the booking total. An applicant may be on several draft
+        bookings; only a post-payment active application for the same
+        destination and visa type blocks a new booking.
       requestBody:
         required: true
         content:
@@ -862,7 +866,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: An applicant already has an active application for this destination and visa type.
+          description: >
+            An applicant already has an active (paid, not yet decided or
+            closed) application for this destination and visa type.
           content:
             application/json:
               schema:
@@ -905,7 +911,11 @@ paths:
       description: >
         Partial update of a draft booking (processing speed, validity, entry
         type, applicant set). Any change re-prices the booking. Only allowed
-        while the booking is a draft.
+        while the booking is a draft. Existing applications are kept (same
+        id, documents and status history) with their fees updated in place;
+        added applicants get a new application and dropped applicants'
+        applications are removed. Fees are net of each application's share
+        of any group discount.
       requestBody:
         required: true
         content:
@@ -940,7 +950,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: Booking is not editable, or an applicant clash.
+          description: >
+            Booking is not editable (it left draft, e.g. payment started), it
+            was changed by another request since it was read (reload and
+            retry), or an added applicant already has an active application.
           content:
             application/json:
               schema:
@@ -949,7 +962,12 @@ paths:
       tags: [Bookings]
       operationId: cancelBooking
       summary: Cancel a booking
-      description: Cancels the booking. Only allowed while draft or awaiting payment.
+      description: >
+        Cancels the booking. Only allowed while draft or awaiting payment. In
+        the same transaction its applications are cancelled and any open
+        payment order is voided; a payment captured on that order afterwards
+        is recorded and flagged for refund, and never moves the booking or its
+        applications on.
       responses:
         "200":
           description: The cancelled booking.
@@ -1127,9 +1145,16 @@ paths:
       summary: Create a payment order for a draft booking
       description: >
         Creates a Razorpay order and locks the booking to awaiting_payment (its
-        applications move to payment_pending). The Idempotency-Key header is
-        required: the same key on the same booking replays the original order;
-        the same key on a different booking is a 409 replay.
+        applications move to payment_pending). The booking is re-checked under
+        a row lock when the order is saved: if it was edited while the order
+        was being created, the request is refused with 409 and nothing changes.
+        The Idempotency-Key header is required and scoped to the account: the
+        same key on the same booking replays the original order while it can
+        still pay the booking; once that order is paid or dead (booking paid,
+        cancelled or re-priced) the replay is a 409. The same key on a
+        different booking is a 409 replay. A failed payment attempt keeps the
+        order open, so the customer retries in Checkout on the same order (or
+        replays the same key).
       parameters:
         - name: Idempotency-Key
           in: header
@@ -1168,7 +1193,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: Booking is not a draft, or the Idempotency-Key was reused for a different booking.
+          description: >
+            Booking is not a draft (a payment is already in progress, or it is
+            paid or cancelled); the booking changed while the order was being
+            created; an applicant is already in checkout or active for this
+            destination and visa type on another booking; the replayed order
+            can no longer be paid; or the Idempotency-Key was reused for a
+            different booking (code idempotency_key_replay).
           content:
             application/json:
               schema:
@@ -1230,9 +1261,17 @@ paths:
         Receives Razorpay events (payment.captured, payment.failed). No session
         auth: the request is authenticated by the HMAC signature in the
         X-Razorpay-Signature header, computed over the raw body. Responds 200 for
-        every non-retryable outcome (including an invalid signature); returns 5xx
-        only on a transient processing failure so the provider retries. Processing
-        is idempotent and deduped on the event id.
+        every non-retryable outcome (including an invalid signature, and a
+        malformed payload, which is recorded as a processing error); returns 5xx
+        only on a transient processing failure so the provider retries. An event
+        is marked processed only when processing succeeds, so a redelivery of an
+        event that failed is processed again; one already processed is ignored.
+        Each Razorpay payment id is recorded once per order: a payment.failed
+        never overwrites a capture and does not roll the booking back (the order
+        stays payable). A capture pays the booking only if its amount and
+        currency match the order and the booking is still payable at that
+        price; otherwise it is recorded and flagged for staff (refund_required or
+        amount_mismatch) and the booking is left unchanged.
       parameters:
         - name: X-Razorpay-Signature
           in: header

@@ -6,6 +6,7 @@ package repo
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 
@@ -21,6 +22,21 @@ var ErrConflict = errors.New("conflict")
 
 // ErrInvalidCursor is returned when a pagination cursor cannot be decoded.
 var ErrInvalidCursor = errors.New("invalid cursor")
+
+// The errors below refine ErrConflict for guarded writes; each wraps it, so
+// errors.Is(err, ErrConflict) still holds for callers that do not care which.
+var (
+	// ErrInvalidState is returned when a guarded state change finds the row,
+	// under its lock, in a state the state machine does not allow it from.
+	ErrInvalidState = fmt.Errorf("%w: invalid state for this change", ErrConflict)
+	// ErrStale is returned when a row changed between the caller's read and the
+	// guarded write (e.g. a booking re-priced while its order was created).
+	ErrStale = fmt.Errorf("%w: changed since it was read", ErrConflict)
+	// ErrActiveApplication is returned when an applicant already has an active
+	// (or, for checkout, an in-checkout) application for the same destination
+	// and visa type.
+	ErrActiveApplication = fmt.Errorf("%w: applicant has an active application", ErrConflict)
+)
 
 // AccountRepo is the storage contract for accounts.
 type AccountRepo interface {

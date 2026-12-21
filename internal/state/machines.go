@@ -18,15 +18,58 @@ var Booking = newMachine("booking", []transitionDef{
 	{from: s(domain.BookingStatusProcessing), to: s(domain.BookingStatusCancelled), actors: []Actor{ActorStaff}, requiresReason: true},
 })
 
+// Payment is the payment (Razorpay order) state machine (spec §4.4). Every
+// payments.status write goes through it. Divergences from spec §4.4 (D14):
+//   - created → captured: a capture webhook can arrive without a prior attempt
+//     event.
+//   - failed → captured: an order we voided (booking cancelled) or expired can
+//     still be captured by Razorpay (late authorization, open Checkout). The
+//     money is recorded; whether it pays the booking or is flagged for refund
+//     is decided by the capture path, not here.
+//
+// A failed payment attempt does not fail the order: the order moves to
+// attempted and stays payable (payment_attempts keeps the per-attempt status).
+var Payment = newMachine("payment", []transitionDef{
+	{from: s(domain.PaymentStatusCreated), to: s(domain.PaymentStatusAttempted), actors: []Actor{ActorSystem}},
+	{from: s(domain.PaymentStatusCreated), to: s(domain.PaymentStatusCaptured), actors: []Actor{ActorSystem}},
+	{from: s(domain.PaymentStatusAttempted), to: s(domain.PaymentStatusCaptured), actors: []Actor{ActorSystem}},
+	{from: s(domain.PaymentStatusCreated), to: s(domain.PaymentStatusFailed), actors: []Actor{ActorSystem}},   // voided / expired
+	{from: s(domain.PaymentStatusAttempted), to: s(domain.PaymentStatusFailed), actors: []Actor{ActorSystem}}, // voided / expired
+	{from: s(domain.PaymentStatusFailed), to: s(domain.PaymentStatusCaptured), actors: []Actor{ActorSystem}},  // late capture
+	{from: s(domain.PaymentStatusCaptured), to: s(domain.PaymentStatusRefunded), actors: []Actor{ActorSystem}},
+	{from: s(domain.PaymentStatusCaptured), to: s(domain.PaymentStatusPartiallyRefunded), actors: []Actor{ActorSystem}},
+	{from: s(domain.PaymentStatusPartiallyRefunded), to: s(domain.PaymentStatusRefunded), actors: []Actor{ActorSystem}},
+})
+
 // Application is the internal application state machine (spec §4.1). Feature 1
 // only exercises the initial state and cancellation, but the full table is the
 // source of truth for the payment and admin features that follow.
 var Application = newMachine("application", applicationTransitions())
 
+// ActiveStatuses are the post-payment, non-terminal application states. An
+// applicant with an application in one of these for a destination + visa type
+// cannot be put on a new booking for it (spec 05 POST /bookings 409).
+var ActiveStatuses = []domain.ApplicationInternalStatus{
+	domain.AppStatusPaymentCompleted, domain.AppStatusInternalReview,
+	domain.AppStatusQueryRaisedInternal, domain.AppStatusAdditionalInfoRequested,
+	domain.AppStatusReadyForSubmission, domain.AppStatusSubmittedToEmbassy,
+	domain.AppStatusEmbassyProcessing, domain.AppStatusDecisionReceived,
+	domain.AppStatusApproved, domain.AppStatusOnHold,
+}
+
+// CheckoutOrActiveStatuses are ActiveStatuses plus payment_pending: the states
+// covered by the uq_one_active_app_per_applicant_destination index (migration
+// 000019). An applicant can be on many draft bookings, but only one of them can
+// be in checkout or paid at a time.
+var CheckoutOrActiveStatuses = append([]domain.ApplicationInternalStatus{domain.AppStatusPaymentPending}, ActiveStatuses...)
+
 func applicationTransitions() []transitionDef {
 	staff := []Actor{ActorStaff}
 	defs := []transitionDef{
 		{from: s(domain.AppStatusDraft), to: s(domain.AppStatusDocumentsPending), actors: []Actor{ActorAccount}},
+		// The account withdraws a draft (spec §4.1 `cancelled`: "by user
+		// (draft/docs_pending)"); used when a draft booking is cancelled (D13).
+		{from: s(domain.AppStatusDraft), to: s(domain.AppStatusCancelled), actors: []Actor{ActorAccount}},
 		{from: s(domain.AppStatusDocumentsPending), to: s(domain.AppStatusPaymentPending), actors: []Actor{ActorSystem}},
 		{from: s(domain.AppStatusDocumentsPending), to: s(domain.AppStatusCancelled), actors: []Actor{ActorAccount}},
 		// Documents (S3/OCR) are deferred, so payment order creation moves an

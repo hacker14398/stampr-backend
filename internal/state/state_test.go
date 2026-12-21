@@ -72,3 +72,85 @@ func TestUserFacingMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestPaymentTransitions(t *testing.T) {
+	sys := state.ActorSystem
+	ok := [][2]domain.PaymentStatus{
+		{domain.PaymentStatusCreated, domain.PaymentStatusAttempted},
+		{domain.PaymentStatusCreated, domain.PaymentStatusCaptured},
+		{domain.PaymentStatusAttempted, domain.PaymentStatusCaptured},
+		{domain.PaymentStatusCreated, domain.PaymentStatusFailed},
+		{domain.PaymentStatusAttempted, domain.PaymentStatusFailed},
+		{domain.PaymentStatusFailed, domain.PaymentStatusCaptured}, // late capture on a voided/expired order
+		{domain.PaymentStatusCaptured, domain.PaymentStatusRefunded},
+		{domain.PaymentStatusCaptured, domain.PaymentStatusPartiallyRefunded},
+		{domain.PaymentStatusPartiallyRefunded, domain.PaymentStatusRefunded},
+	}
+	for _, tr := range ok {
+		if err := state.Payment.Can(string(tr[0]), string(tr[1]), sys, ""); err != nil {
+			t.Errorf("%s -> %s: %v", tr[0], tr[1], err)
+		}
+	}
+	// A capture is never undone by a failure, and nothing leaves refunded.
+	bad := [][2]domain.PaymentStatus{
+		{domain.PaymentStatusCaptured, domain.PaymentStatusFailed},
+		{domain.PaymentStatusCaptured, domain.PaymentStatusAttempted},
+		{domain.PaymentStatusAttempted, domain.PaymentStatusCreated},
+		{domain.PaymentStatusRefunded, domain.PaymentStatusCaptured},
+		{domain.PaymentStatusFailed, domain.PaymentStatusAttempted},
+	}
+	for _, tr := range bad {
+		if err := state.Payment.Can(string(tr[0]), string(tr[1]), sys, ""); !errors.Is(err, state.ErrInvalidTransition) {
+			t.Errorf("%s -> %s = %v, want ErrInvalidTransition", tr[0], tr[1], err)
+		}
+	}
+	if err := state.Payment.Can(string(domain.PaymentStatusCreated), string(domain.PaymentStatusCaptured), state.ActorAccount, ""); !errors.Is(err, state.ErrActorNotAllowed) {
+		t.Errorf("account capture = %v, want ErrActorNotAllowed", err)
+	}
+}
+
+func TestApplicationCancelBeforePayment(t *testing.T) {
+	cancelled := string(domain.AppStatusCancelled)
+	// The account withdraws a draft or an in-checkout application (D13).
+	for _, from := range []domain.ApplicationInternalStatus{domain.AppStatusDraft, domain.AppStatusPaymentPending, domain.AppStatusDocumentsPending} {
+		if err := state.Application.Can(string(from), cancelled, state.ActorAccount, ""); err != nil {
+			t.Errorf("%s -> cancelled by account: %v", from, err)
+		}
+	}
+	// After payment only staff may cancel, with a reason.
+	if err := state.Application.Can(string(domain.AppStatusPaymentCompleted), cancelled, state.ActorAccount, "x"); !errors.Is(err, state.ErrActorNotAllowed) {
+		t.Errorf("payment_completed -> cancelled by account = %v, want ErrActorNotAllowed", err)
+	}
+	if err := state.Application.Can(cancelled, string(domain.AppStatusDraft), state.ActorAccount, ""); !errors.Is(err, state.ErrInvalidTransition) {
+		t.Errorf("cancelled -> draft = %v, want ErrInvalidTransition", err)
+	}
+}
+
+func TestActiveStatusSets(t *testing.T) {
+	in := func(set []domain.ApplicationInternalStatus, st domain.ApplicationInternalStatus) bool {
+		for _, s := range set {
+			if s == st {
+				return true
+			}
+		}
+		return false
+	}
+	// Pre-checkout and terminal states never block (T4, D13).
+	for _, st := range []domain.ApplicationInternalStatus{
+		domain.AppStatusDraft, domain.AppStatusDocumentsPending, domain.AppStatusVisaIssued,
+		domain.AppStatusDelivered, domain.AppStatusClosed, domain.AppStatusCancelled,
+		domain.AppStatusRejected, domain.AppStatusRefundInitiated, domain.AppStatusRefundCompleted,
+	} {
+		if in(state.CheckoutOrActiveStatuses, st) {
+			t.Errorf("%s must not be in CheckoutOrActiveStatuses", st)
+		}
+	}
+	if in(state.ActiveStatuses, domain.AppStatusPaymentPending) || !in(state.CheckoutOrActiveStatuses, domain.AppStatusPaymentPending) {
+		t.Error("payment_pending must be in CheckoutOrActiveStatuses only")
+	}
+	for _, st := range state.ActiveStatuses {
+		if !in(state.CheckoutOrActiveStatuses, st) {
+			t.Errorf("%s in ActiveStatuses but not CheckoutOrActiveStatuses", st)
+		}
+	}
+}
