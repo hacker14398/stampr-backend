@@ -17,6 +17,7 @@ import (
 	"github.com/itachi47/stampr-backend/internal/domain"
 	"github.com/itachi47/stampr-backend/internal/http/apierr"
 	"github.com/itachi47/stampr-backend/internal/notify/template"
+	"github.com/itachi47/stampr-backend/internal/ratelimit"
 	"github.com/itachi47/stampr-backend/internal/repo"
 	"github.com/itachi47/stampr-backend/internal/sms"
 )
@@ -26,22 +27,58 @@ const (
 	defaultMaxTries = 5
 	bcryptCost      = 10
 	codeDigits      = 6
+
+	// ResendCooldown is the minimum gap between two OTP sends to the same
+	// phone for the same purpose (plan Phase 1: resend 429 inside 30 s).
+	ResendCooldown = 30 * time.Second
+	// MaxSendsPerHour caps OTP sends per phone and purpose (plan Phase 1: at
+	// most 5 per phone per hour). Shared by signup, resend and password change.
+	MaxSendsPerHour = 5
 )
 
 // Service issues and verifies phone OTPs.
 type Service struct {
-	repo repo.OTPRepo
-	sms  sms.Provider
-	ttl  time.Duration
+	repo   repo.OTPRepo
+	sms    sms.Provider
+	ttl    time.Duration
+	budget ratelimit.Allower
 }
 
 // NewService returns an OTP service wired with storage and an SMS adapter.
+// Sends are not throttled until a budget is set with WithSendBudget.
 func NewService(otpRepo repo.OTPRepo, smsProvider sms.Provider) *Service {
 	return &Service{
-		repo: otpRepo,
-		sms:  smsProvider,
-		ttl:  defaultTTL,
+		repo:   otpRepo,
+		sms:    smsProvider,
+		ttl:    defaultTTL,
+		budget: ratelimit.Unlimited{},
 	}
+}
+
+// WithSendBudget sets the per-phone send budget consulted by Reserve
+// (typically ratelimit.NewSendBudget(rdb, …, ResendCooldown, MaxSendsPerHour,
+// time.Hour)). It returns s for chaining.
+func (s *Service) WithSendBudget(b ratelimit.Allower) *Service {
+	if b != nil {
+		s.budget = b
+	}
+	return s
+}
+
+// Reserve takes one send from the phone's budget for purpose, or returns a 429
+// rate_limited error with Retry-After. Callers reserve before any side effect,
+// and for unauthenticated routes before looking the phone up, so the answer
+// never depends on whether the phone is registered. A Redis failure fails
+// closed (an SMS costs money and is the SMS-pumping target).
+func (s *Service) Reserve(ctx context.Context, phone string, purpose domain.OTPPurpose) error {
+	dec, err := s.budget.Allow(ctx, string(purpose)+":"+phone)
+	if err != nil {
+		return err
+	}
+	if dec.Locked {
+		return apierr.RateLimited("too many codes requested for this phone; try again later", dec.RetryAfter)
+	}
+	return nil
 }
 
 // Issue invalidates any prior active OTP for the phone+purpose, stores a new
@@ -83,29 +120,52 @@ func (s *Service) Issue(ctx context.Context, phone string, purpose domain.OTPPur
 	return nil
 }
 
+// ErrAccountMismatch is the error VerifyAndConsume returns when the code is
+// right but belongs to a different account than the caller expected.
+var ErrAccountMismatch = apierr.Conflict("this code was issued for a different signup attempt; please sign up again")
+
 // Verify checks code against the active OTP for phone+purpose and consumes it
 // on success.
 func (s *Service) Verify(ctx context.Context, phone string, purpose domain.OTPPurpose, code string) error {
-	row, err := s.repo.GetActive(ctx, phone, purpose)
+	_, err := s.VerifyAndConsume(ctx, phone, purpose, code, nil)
+	return err
+}
+
+// VerifyAndConsume checks code against the active OTP for phone+purpose and
+// consumes it on success, returning the consumed row.
+//
+// The attempt is counted atomically before the code is compared (M2), so
+// parallel guesses cannot exceed the 5-attempt cap. When expectAccount is
+// non-nil and the OTP belongs to another account, the code is not consumed and
+// ErrAccountMismatch is returned.
+func (s *Service) VerifyAndConsume(ctx context.Context, phone string, purpose domain.OTPPurpose, code string, expectAccount *uuid.UUID) (*domain.OTPCode, error) {
+	row, err := s.repo.ClaimAttempt(ctx, phone, purpose)
 	if err != nil {
 		if errors.Is(err, repo.ErrNotFound) {
-			return apierr.NotFound("no active OTP for this phone")
+			return nil, apierr.NotFound("no active OTP for this phone")
 		}
-		return err
+		return nil, err
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(row.CodeHash), []byte(code)); err != nil {
-		_ = s.repo.IncrementAttempts(ctx, row.ID)
-		if row.Attempts+1 >= row.MaxAttempts {
-			return apierr.Conflict("too many incorrect OTP attempts")
+		if row.Attempts >= row.MaxAttempts {
+			return nil, apierr.Conflict("too many incorrect OTP attempts")
 		}
-		return apierr.ValidationFailed("invalid OTP code", nil)
+		return nil, apierr.ValidationFailed("invalid OTP code", nil)
+	}
+
+	if expectAccount != nil && (row.AccountID == nil || *row.AccountID != *expectAccount) {
+		return nil, ErrAccountMismatch
 	}
 
 	if err := s.repo.Consume(ctx, row.ID, time.Now().UTC()); err != nil {
-		return err
+		if errors.Is(err, repo.ErrNotFound) {
+			// A parallel request with the same correct code consumed it first.
+			return nil, apierr.NotFound("no active OTP for this phone")
+		}
+		return nil, err
 	}
-	return nil
+	return row, nil
 }
 
 func generateCode() (string, error) {

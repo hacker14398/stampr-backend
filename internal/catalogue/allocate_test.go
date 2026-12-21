@@ -59,6 +59,18 @@ func TestAllocate(t *testing.T) {
 	}
 }
 
+// TestAllocateNegativeWeight: fees are never negative, but if one were it
+// counts as zero instead of wrapping around to a huge unsigned weight.
+func TestAllocateNegativeWeight(t *testing.T) {
+	got := allocate(7, []int64{-5, 10, 3})
+	want := []int64{0, 5, 2}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+}
+
 // TestAllocateProperties checks the sum and bound invariants over many inputs.
 func TestAllocateProperties(t *testing.T) {
 	for n := 1; n <= 7; n++ {

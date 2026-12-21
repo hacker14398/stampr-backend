@@ -26,6 +26,7 @@ func NewPasswordResetTokenRepo(pool *pgxpool.Pool) *PasswordResetTokenRepo {
 	return &PasswordResetTokenRepo{pool: pool}
 }
 
+// #nosec G101 -- SQL column list, not a credential
 const passwordResetTokenColumns = `
 	id::text, account_id::text, token_hash, expires_at, consumed_at, created_at`
 

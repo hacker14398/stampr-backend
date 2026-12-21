@@ -84,17 +84,28 @@ func TestAccountRepo_CRUD(t *testing.T) {
 	}
 
 	now := time.Now().UTC()
-	acc.PasswordHash = "newhash"
-	acc.EmailVerifiedAt = &now
-	if err := r.Update(ctx, acc); err != nil {
-		t.Fatalf("update: %v", err)
+	if err := r.UpdatePassword(ctx, acc.ID, "newhash"); err != nil {
+		t.Fatalf("update password: %v", err)
+	}
+	if err := r.UpdateEmail(ctx, acc.ID, acc.Email, now); err != nil {
+		t.Fatalf("update email: %v", err)
+	}
+	if err := r.TouchLastLogin(ctx, acc.ID, now); err != nil {
+		t.Fatalf("touch last login: %v", err)
+	}
+	if v, err := r.MarkPhoneVerified(ctx, acc.ID, now); err != nil || v.PhoneVerifiedAt == nil {
+		t.Fatalf("mark phone verified: %v / %+v", err, v)
 	}
 	updated, err := r.GetByID(ctx, acc.ID)
 	if err != nil {
 		t.Fatalf("get after update: %v", err)
 	}
-	if updated.PasswordHash != "newhash" || updated.EmailVerifiedAt == nil {
+	if updated.PasswordHash != "newhash" || updated.EmailVerifiedAt == nil ||
+		updated.LastLoginAt == nil || updated.PhoneVerifiedAt == nil {
 		t.Errorf("update not persisted: %+v", updated)
+	}
+	if err := r.UpdatePassword(ctx, uuid.New(), "x"); !errors.Is(err, repo.ErrNotFound) {
+		t.Errorf("update password on missing id: got %v, want ErrNotFound", err)
 	}
 
 	// Duplicate email -> conflict.
@@ -107,5 +118,55 @@ func TestAccountRepo_CRUD(t *testing.T) {
 	// Missing id -> not found.
 	if _, err := r.GetByID(ctx, uuid.New()); !errors.Is(err, repo.ErrNotFound) {
 		t.Errorf("missing id: got %v, want ErrNotFound", err)
+	}
+}
+
+// H5: the account and its consents are written in one transaction; a failing
+// consent insert leaves no account behind.
+func TestCreateAccountWithConsents_RollsBack(t *testing.T) {
+	r := postgres.NewAccountRepo(newTestPool(t))
+	ctx := context.Background()
+
+	acc := uniqueIndividual()
+	bad := []domain.Consent{{ConsentType: "not_a_consent_type", ConsentVersion: "v1", TextSnapshot: "x"}}
+	if err := r.CreateAccountWithConsents(ctx, acc, bad, nil); err == nil {
+		t.Fatal("expected the consent insert to fail")
+	}
+	if _, err := r.GetByEmail(ctx, acc.Email); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("account survived a failed signup transaction: %v", err)
+	}
+}
+
+func TestCreateAccountWithConsents_Supersede(t *testing.T) {
+	r := postgres.NewAccountRepo(newTestPool(t))
+	ctx := context.Background()
+	consents := []domain.Consent{{ConsentType: domain.ConsentTypeProcessing, ConsentVersion: "v1", TextSnapshot: "x"}}
+
+	old := uniqueIndividual()
+	if err := r.CreateAccountWithConsents(ctx, old, consents, nil); err != nil {
+		t.Fatal(err)
+	}
+	replacement := uniqueIndividual()
+	replacement.Email = old.Email
+	if err := r.CreateAccountWithConsents(ctx, replacement, consents, []uuid.UUID{old.ID}); err != nil {
+		t.Fatalf("supersede unverified: %v", err)
+	}
+	if _, err := r.GetByID(ctx, old.ID); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("superseded account still present: %v", err)
+	}
+
+	// A verified account is never deleted, even if a racing signup asks to.
+	if _, err := r.MarkPhoneVerified(ctx, replacement.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	third := uniqueIndividual()
+	if err := r.CreateAccountWithConsents(ctx, third, consents, []uuid.UUID{replacement.ID}); !errors.Is(err, repo.ErrConflict) {
+		t.Fatalf("supersede verified: got %v, want ErrConflict", err)
+	}
+	if _, err := r.GetByID(ctx, replacement.ID); err != nil {
+		t.Fatalf("verified account was deleted: %v", err)
+	}
+	if _, err := r.GetByEmail(ctx, third.Email); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("third account should have rolled back: %v", err)
 	}
 }

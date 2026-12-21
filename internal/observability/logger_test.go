@@ -10,7 +10,7 @@ func TestParseLevel(t *testing.T) {
 	cases := map[string]slog.Level{
 		"debug":   slog.LevelDebug,
 		"INFO":    slog.LevelInfo,
-		" warn ":  slog.LevelWarn,
+		" warn ":  slog.LevelWarn, //nolint:gocritic // whitespace is the point: levels are trimmed
 		"warning": slog.LevelWarn,
 		"error":   slog.LevelError,
 		"":        slog.LevelInfo,

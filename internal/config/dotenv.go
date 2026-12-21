@@ -13,7 +13,7 @@ import (
 // in staging and production, real environment variables (and, later, secrets)
 // are already present and therefore always take precedence.
 func loadDotEnv(path string) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- fixed local path (".env") chosen by the program, not by input
 	if err != nil {
 		return // no .env file is fine
 	}

@@ -18,8 +18,9 @@ import (
 
 // otpService issues and verifies phone OTPs. *otp.Service satisfies it.
 type otpService interface {
+	Reserve(ctx context.Context, phone string, purpose domain.OTPPurpose) error
 	Issue(ctx context.Context, phone string, purpose domain.OTPPurpose, accountID *uuid.UUID) error
-	Verify(ctx context.Context, phone string, purpose domain.OTPPurpose, code string) error
+	VerifyAndConsume(ctx context.Context, phone string, purpose domain.OTPPurpose, code string, expectAccount *uuid.UUID) (*domain.OTPCode, error)
 }
 
 // sessionRevoker revokes every session for an account except one. *session.Store
@@ -41,7 +42,9 @@ func NewService(accounts repo.AccountRepo, otpSvc otpService, sessions sessionRe
 }
 
 // Initiate sends a password-change OTP to the account's verified phone and
-// returns the send time.
+// returns the send time. It is rate limited by the phone's OTP send budget
+// (one per 30 s, five per hour; H10), which is per account since phones are
+// unique.
 func (s *Service) Initiate(ctx context.Context, accountID uuid.UUID) (time.Time, error) {
 	account, err := s.accounts.GetByID(ctx, accountID)
 	if err != nil {
@@ -49,6 +52,9 @@ func (s *Service) Initiate(ctx context.Context, accountID uuid.UUID) (time.Time,
 	}
 	if account.PhoneVerifiedAt == nil {
 		return time.Time{}, apierr.Forbidden("phone number not verified")
+	}
+	if err := s.otp.Reserve(ctx, account.Phone, domain.OTPPurposePasswordChange); err != nil {
+		return time.Time{}, err
 	}
 	if err := s.otp.Issue(ctx, account.Phone, domain.OTPPurposePasswordChange, &accountID); err != nil {
 		return time.Time{}, err
@@ -77,8 +83,9 @@ func (s *Service) Confirm(ctx context.Context, accountID uuid.UUID, currentPassw
 	}
 
 	// Consumes the OTP on success; on failure the OTP service reports the
-	// appropriate error (invalid code, too many attempts, etc.).
-	if err := s.otp.Verify(ctx, account.Phone, domain.OTPPurposePasswordChange, otpCode); err != nil {
+	// appropriate error (invalid code, too many attempts, etc.). The code must
+	// have been issued to this account.
+	if _, err := s.otp.VerifyAndConsume(ctx, account.Phone, domain.OTPPurposePasswordChange, otpCode, &accountID); err != nil {
 		return err
 	}
 
@@ -86,8 +93,8 @@ func (s *Service) Confirm(ctx context.Context, accountID uuid.UUID, currentPassw
 	if err != nil {
 		return err
 	}
-	account.PasswordHash = hash
-	if err := s.accounts.Update(ctx, account); err != nil {
+	// Targeted write: only password_hash changes (H3).
+	if err := s.accounts.UpdatePassword(ctx, accountID, hash); err != nil {
 		return err
 	}
 

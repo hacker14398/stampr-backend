@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ func TestStoreCreateGetDelete(t *testing.T) {
 	if err := store.Delete(ctx, sess.ID, w2); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if _, err := store.Get(ctx, sess.ID); err != session.ErrNotFound {
+	if _, err := store.Get(ctx, sess.ID); !errors.Is(err, session.ErrNotFound) {
 		t.Fatalf("expected not found after delete: %v", err)
 	}
 }
@@ -73,10 +74,10 @@ func TestStoreDeleteAllForAccount(t *testing.T) {
 	if err := store.DeleteAllForAccount(ctx, accountID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Get(ctx, s1.ID); err != session.ErrNotFound {
+	if _, err := store.Get(ctx, s1.ID); !errors.Is(err, session.ErrNotFound) {
 		t.Fatalf("s1: %v", err)
 	}
-	if _, err := store.Get(ctx, s2.ID); err != session.ErrNotFound {
+	if _, err := store.Get(ctx, s2.ID); !errors.Is(err, session.ErrNotFound) {
 		t.Fatalf("s2: %v", err)
 	}
 }
@@ -95,5 +96,75 @@ func TestStoreRefresh(t *testing.T) {
 	}
 	if !sess.LastSeenAt.After(before) {
 		t.Fatal("last_seen_at not updated")
+	}
+}
+
+// M3: a logout that lands while a request is between Get and Refresh must not
+// be undone by that request's sliding refresh.
+func TestRefreshDoesNotResurrectRevokedSession(t *testing.T) {
+	store, mr := testStore(t)
+	ctx := context.Background()
+	accountID := uuid.New()
+	sess, err := store.Create(ctx, httptest.NewRecorder(), accountID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inFlight, err := store.Get(ctx, sess.ID) // request A loads the session
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(ctx, sess.ID, httptest.NewRecorder()); err != nil { // request B logs out
+		t.Fatal(err)
+	}
+	if err := store.Refresh(ctx, inFlight); !errors.Is(err, session.ErrNotFound) { // request A refreshes
+		t.Fatalf("refresh of revoked session: got %v, want ErrNotFound", err)
+	}
+
+	if _, err := store.Get(ctx, sess.ID); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("session came back: %v", err)
+	}
+	if mr.Exists("session:user:" + sess.ID) {
+		t.Fatal("session key recreated")
+	}
+	if members, _ := mr.Members("session:user:account:" + accountID.String()); len(members) != 0 {
+		t.Fatalf("account index repopulated: %v", members)
+	}
+}
+
+func TestRefreshAfterDeleteAllForAccount(t *testing.T) {
+	store, _ := testStore(t)
+	ctx := context.Background()
+	accountID := uuid.New()
+	sess, err := store.Create(ctx, httptest.NewRecorder(), accountID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inFlight, _ := store.Get(ctx, sess.ID)
+	if err := store.DeleteAllForAccount(ctx, accountID); err != nil { // password reset
+		t.Fatal(err)
+	}
+	if err := store.Refresh(ctx, inFlight); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("got %v, want ErrNotFound", err)
+	}
+	if _, err := store.Get(ctx, sess.ID); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("session came back: %v", err)
+	}
+}
+
+func TestRefreshExtendsTTL(t *testing.T) {
+	store, mr := testStore(t)
+	ctx := context.Background()
+	sess, err := store.Create(ctx, httptest.NewRecorder(), uuid.New(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mr.FastForward(50 * time.Minute)
+	if err := store.Refresh(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	mr.FastForward(50 * time.Minute) // 100 min after create, 50 after refresh
+	if _, err := store.Get(ctx, sess.ID); err != nil {
+		t.Fatalf("sliding refresh did not extend the TTL: %v", err)
 	}
 }

@@ -38,7 +38,7 @@ func (p *Provider) Put(ctx context.Context, bucket, key string, r io.Reader, _ i
 	}
 	data, err := io.ReadAll(r)
 	if err != nil {
-		return fmt.Errorf("%w: %v", storage.ErrTransient, err)
+		return fmt.Errorf("%w: %w", storage.ErrTransient, err)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -231,9 +231,17 @@ func (s *Service) Quote(ctx context.Context, countryCode, code string, in QuoteI
 // booking gives the same split.
 func allocate(amount int64, weights []int64) []int64 {
 	shares := make([]int64, len(weights))
+	// Negative weights count as zero, so every conversion below is of a
+	// non-negative value.
+	weight := func(w int64) uint64 {
+		if w <= 0 {
+			return 0
+		}
+		return uint64(w) // #nosec G115 -- w > 0
+	}
 	var total uint64
 	for _, w := range weights {
-		total += uint64(w)
+		total += weight(w)
 	}
 	if amount <= 0 || total == 0 {
 		return shares
@@ -246,10 +254,11 @@ func allocate(amount int64, weights []int64) []int64 {
 	var given int64
 	for i, w := range weights {
 		// amount*w/total in 128 bits, so large fees cannot overflow.
-		hi, lo := bits.Mul64(uint64(amount), uint64(w))
+		// amount > 0 here, and q <= amount because weight(w) <= total.
+		hi, lo := bits.Mul64(uint64(amount), weight(w)) // #nosec G115 -- amount > 0
 		q, r := bits.Div64(hi, lo, total)
-		shares[i] = int64(q)
-		given += int64(q)
+		shares[i] = int64(q) // #nosec G115 -- q <= amount
+		given += int64(q)    // #nosec G115 -- q <= amount
 		rems[i] = rem{i, r}
 	}
 	sort.SliceStable(rems, func(a, b int) bool { return rems[a].r > rems[b].r })

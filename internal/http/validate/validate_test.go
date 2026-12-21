@@ -1,6 +1,7 @@
 package validate_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/itachi47/stampr-backend/internal/http/apierr"
@@ -26,8 +27,8 @@ func TestStructInvalid(t *testing.T) {
 	if !apierr.Is(err, apierr.CodeValidationFailed) {
 		t.Fatalf("code: %v", err)
 	}
-	api := err.(*apierr.Error)
-	if len(api.Details) < 2 {
+	var api *apierr.Error
+	if !errors.As(err, &api) || len(api.Details) < 2 {
 		t.Fatalf("expected multiple details, got %+v", api.Details)
 	}
 	if api.Details[0].Field != "email" {

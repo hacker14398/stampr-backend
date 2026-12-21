@@ -18,7 +18,7 @@ const (
 	AppStatusUpdate   Key = "app_status_update"
 	AddlInfoRequest   Key = "addl_info_request"
 	PaymentReceived   Key = "payment_received"
-	PassportExpiry    Key = "passport_expiry"
+	PassportExpiry    Key = "passport_expiry" // #nosec G101 -- template key, not a credential
 	RefundProcessed   Key = "refund_processed"
 )
 

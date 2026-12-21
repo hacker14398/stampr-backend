@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"os"
 	"strings"
 	"testing"
@@ -47,7 +48,7 @@ func makeIndividual(t *testing.T, ctx context.Context, accounts *postgres.Accoun
 	a := &domain.Account{
 		AccountType:  domain.AccountTypeIndividual,
 		Email:        fmt.Sprintf("profile-%d@example.com", time.Now().UnixNano()),
-		Phone:        fmt.Sprintf("+9199%08d", time.Now().UnixNano()%1_0000_0000),
+		Phone:        fmt.Sprintf("+9199%08d", rand.Int64N(1_0000_0000)), // random: clock-derived numbers collide across runs (macOS clock is microsecond-grained)
 		PasswordHash: hash,
 		Status:       domain.AccountStatusActive,
 	}
@@ -67,7 +68,7 @@ func makeBusiness(t *testing.T, ctx context.Context, accounts *postgres.AccountR
 	a := &domain.Account{
 		AccountType:       domain.AccountTypeBusiness,
 		Email:             fmt.Sprintf("biz-%d@example.com", time.Now().UnixNano()),
-		Phone:             fmt.Sprintf("+9199%08d", time.Now().UnixNano()%1_0000_0000),
+		Phone:             fmt.Sprintf("+9199%08d", rand.Int64N(1_0000_0000)),
 		PasswordHash:      hash,
 		Status:            domain.AccountStatusActive,
 		BusinessLegalName: &legal,

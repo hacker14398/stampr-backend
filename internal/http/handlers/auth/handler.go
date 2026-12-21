@@ -1,42 +1,89 @@
 package auth
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
-	"github.com/itachi47/stampr-backend/internal/auth/login"
-	"github.com/itachi47/stampr-backend/internal/auth/otp"
-	"github.com/itachi47/stampr-backend/internal/auth/passwordchange"
-	"github.com/itachi47/stampr-backend/internal/auth/passwordreset"
 	"github.com/itachi47/stampr-backend/internal/auth/session"
 	"github.com/itachi47/stampr-backend/internal/auth/signup"
 	"github.com/itachi47/stampr-backend/internal/domain"
 	"github.com/itachi47/stampr-backend/internal/http/apierr"
 	"github.com/itachi47/stampr-backend/internal/http/handlers"
 	"github.com/itachi47/stampr-backend/internal/http/response"
+	"github.com/itachi47/stampr-backend/internal/observability"
+	"github.com/itachi47/stampr-backend/internal/ratelimit"
 )
+
+// SignupService is the signup and phone-verification flow. *signup.Service
+// satisfies it.
+type SignupService interface {
+	Signup(ctx context.Context, in signup.Input) (*signup.Result, error)
+	VerifyPhoneOTP(ctx context.Context, phone, code string, expectAccount *uuid.UUID) (*domain.Account, error)
+	ResendOTP(ctx context.Context, phone string, purpose domain.OTPPurpose) (*signup.ResendResult, error)
+}
+
+// LoginService authenticates by email and password. *login.Service satisfies it.
+type LoginService interface {
+	Login(ctx context.Context, email, plainPassword, ip string) (*domain.Account, error)
+}
+
+// PasswordResetService runs forgot-password. *passwordreset.Service satisfies it.
+type PasswordResetService interface {
+	Request(ctx context.Context, email string) error
+	Confirm(ctx context.Context, token, newPassword string) error
+}
+
+// PasswordChangeService runs the authenticated password change.
+// *passwordchange.Service satisfies it.
+type PasswordChangeService interface {
+	Initiate(ctx context.Context, accountID uuid.UUID) (time.Time, error)
+	Confirm(ctx context.Context, accountID uuid.UUID, currentPassword, newPassword, otpCode, keepSessionID string) error
+}
+
+// Limits are the per-route request limits from spec §9.7 (H10). A nil limiter
+// means unlimited. OTP sends (signup, resend, password-change initiate) are
+// further capped per phone inside the OTP service.
+type Limits struct {
+	Signup       ratelimit.Allower // POST /auth/signup: 3 per hour per IP
+	VerifyOTP    ratelimit.Allower // POST /auth/verify-otp: 10 per hour per phone
+	ResetRequest ratelimit.Allower // POST /auth/password/reset/request: 3 per hour per IP+email
+	ResetConfirm ratelimit.Allower // POST /auth/password/reset/confirm: 5 per 15 min per IP
+}
+
+// Deps are the handler's collaborators.
+type Deps struct {
+	Signup         SignupService
+	Login          LoginService
+	PasswordReset  PasswordResetService
+	PasswordChange PasswordChangeService
+	Sessions       *session.Store
+	Limits         Limits
+}
 
 // Handler serves /api/v1/auth/* routes.
 type Handler struct {
-	signup   *signup.Service
-	login    *login.Service
-	otp      *otp.Service
-	pwReset  *passwordreset.Service
-	pwChange *passwordchange.Service
+	signup   SignupService
+	login    LoginService
+	pwReset  PasswordResetService
+	pwChange PasswordChangeService
 	sessions *session.Store
+	limits   Limits
 }
 
 // NewHandler returns auth HTTP handlers.
-func NewHandler(signupSvc *signup.Service, loginSvc *login.Service, otpSvc *otp.Service, pwResetSvc *passwordreset.Service, pwChangeSvc *passwordchange.Service, sessions *session.Store) *Handler {
+func NewHandler(d Deps) *Handler {
 	return &Handler{
-		signup:   signupSvc,
-		login:    loginSvc,
-		otp:      otpSvc,
-		pwReset:  pwResetSvc,
-		pwChange: pwChangeSvc,
-		sessions: sessions,
+		signup:   d.Signup,
+		login:    d.Login,
+		pwReset:  d.PasswordReset,
+		pwChange: d.PasswordChange,
+		sessions: d.Sessions,
+		limits:   d.Limits,
 	}
 }
 
@@ -45,6 +92,7 @@ func (h *Handler) Routes() chi.Router {
 	r := chi.NewRouter()
 	r.Post("/signup", h.Signup)
 	r.Post("/verify-otp", h.VerifyOTP)
+	r.Post("/otp/resend", h.ResendOTP)
 	r.Post("/login", h.Login)
 	r.Post("/logout", h.Logout)
 	r.Post("/password/reset/request", h.PasswordResetRequest)
@@ -56,6 +104,26 @@ func (h *Handler) Routes() chi.Router {
 		r.Post("/password/change", h.PasswordChange)
 	})
 	return r
+}
+
+// allow applies one per-route limit. It returns false after writing the 429
+// rate_limited envelope with Retry-After. A limiter error fails open (logged):
+// these limits protect against abuse, and a Redis outage already breaks
+// sessions loudly; the OTP send budget, which guards SMS spend, fails closed.
+func (h *Handler) allow(w http.ResponseWriter, r *http.Request, lim ratelimit.Allower, key string) bool {
+	if lim == nil {
+		return true
+	}
+	dec, err := lim.Allow(r.Context(), key)
+	if err != nil {
+		observability.LoggerFrom(r.Context()).Warn("rate limiter unavailable; allowing request", "err", err)
+		return true
+	}
+	if dec.Locked {
+		handlers.WriteAPIError(w, r, apierr.RateLimited("too many requests; try again later", dec.RetryAfter))
+		return false
+	}
+	return true
 }
 
 type consentDTO struct {
@@ -82,10 +150,17 @@ type signupResponse struct {
 }
 
 // Signup handles POST /api/v1/auth/signup.
+//
+// On success it also sets the signup_binding cookie, which ties the new
+// account to this browser for the verify-otp step.
 func (h *Handler) Signup(w http.ResponseWriter, r *http.Request) {
 	var req signupRequest
 	if err := handlers.DecodeAndValidate(r, &req); err != nil {
 		handlers.WriteError(w, r, err)
+		return
+	}
+	ip := session.ClientIP(r)
+	if !h.allow(w, r, h.limits.Signup, ip) {
 		return
 	}
 
@@ -107,7 +182,7 @@ func (h *Handler) Signup(w http.ResponseWriter, r *http.Request) {
 		BusinessGSTIN:     req.BusinessGSTIN,
 		BusinessPAN:       req.BusinessPAN,
 		Consents:          consents,
-		IPAddress:         session.ClientIP(r),
+		IPAddress:         ip,
 		UserAgent:         r.UserAgent(),
 	})
 	if err != nil {
@@ -115,17 +190,22 @@ func (h *Handler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.sessions != nil {
+		h.sessions.SetSignupBinding(w, result.AccountID)
+	}
 	response.WriteJSON(w, http.StatusCreated, signupResponse{
 		AccountID:      result.AccountID.String(),
-		PhoneOTPSentAt: result.PhoneOTPSentAt.Format("2006-01-02T15:04:05Z07:00"),
+		PhoneOTPSentAt: result.PhoneOTPSentAt.Format(time.RFC3339),
 		NextStep:       "verify_phone_otp",
 	})
 }
 
 type verifyOTPRequest struct {
-	Phone   string `json:"phone" validate:"required,e164"`
-	Code    string `json:"code" validate:"required,len=6,numeric"`
-	Purpose string `json:"purpose" validate:"required,oneof=signup password_change"`
+	Phone string `json:"phone" validate:"required,e164"`
+	Code  string `json:"code" validate:"required,len=6,numeric"`
+	// Only signup is verified here. A password-change code is checked inside
+	// POST /auth/password/change (confirm), which requires a session (M2).
+	Purpose string `json:"purpose" validate:"required,oneof=signup"`
 }
 
 type verifyOTPResponse struct {
@@ -133,24 +213,25 @@ type verifyOTPResponse struct {
 	SessionID string `json:"session_id,omitempty"`
 }
 
-// VerifyOTP handles POST /api/v1/auth/verify-otp.
+// VerifyOTP handles POST /api/v1/auth/verify-otp (purpose signup): it marks
+// the phone verified and logs the account in.
 func (h *Handler) VerifyOTP(w http.ResponseWriter, r *http.Request) {
 	var req verifyOTPRequest
 	if err := handlers.DecodeAndValidate(r, &req); err != nil {
 		handlers.WriteError(w, r, err)
 		return
 	}
-
-	switch domain.OTPPurpose(req.Purpose) {
-	case domain.OTPPurposeSignup:
-		h.verifySignupOTP(w, r, req.Phone, req.Code)
-	case domain.OTPPurposePasswordChange:
-		h.verifyPasswordChangeOTP(w, r, req.Phone, req.Code)
+	if !h.allow(w, r, h.limits.VerifyOTP, req.Phone) {
+		return
 	}
-}
 
-func (h *Handler) verifySignupOTP(w http.ResponseWriter, r *http.Request, phone, code string) {
-	account, err := h.signup.VerifyPhoneOTP(r.Context(), phone, code)
+	var expect *uuid.UUID
+	if h.sessions != nil {
+		if id, ok := h.sessions.SignupBinding(r); ok {
+			expect = &id
+		}
+	}
+	account, err := h.signup.VerifyPhoneOTP(r.Context(), req.Phone, req.Code, expect)
 	if err != nil {
 		handlers.WriteError(w, r, err)
 		return
@@ -161,6 +242,7 @@ func (h *Handler) verifySignupOTP(w http.ResponseWriter, r *http.Request, phone,
 		handlers.WriteError(w, r, err)
 		return
 	}
+	h.sessions.ClearSignupBinding(w)
 
 	response.WriteJSON(w, http.StatusOK, verifyOTPResponse{
 		Verified:  true,
@@ -168,12 +250,35 @@ func (h *Handler) verifySignupOTP(w http.ResponseWriter, r *http.Request, phone,
 	})
 }
 
-func (h *Handler) verifyPasswordChangeOTP(w http.ResponseWriter, r *http.Request, phone, code string) {
-	if err := h.otp.Verify(r.Context(), phone, domain.OTPPurposePasswordChange, code); err != nil {
+type resendOTPRequest struct {
+	Phone   string `json:"phone" validate:"required,e164"`
+	Purpose string `json:"purpose" validate:"required,oneof=signup"`
+}
+
+type resendOTPResponse struct {
+	OTPSentAt         string `json:"otp_sent_at"`
+	ResendAvailableAt string `json:"resend_available_at"`
+}
+
+// ResendOTP handles POST /api/v1/auth/otp/resend. It answers 200 with the same
+// body whether or not the phone has a pending signup (no enumeration), or 429
+// rate_limited with Retry-After inside the 30 s cooldown or past 5 sends per
+// phone per hour.
+func (h *Handler) ResendOTP(w http.ResponseWriter, r *http.Request) {
+	var req resendOTPRequest
+	if err := handlers.DecodeAndValidate(r, &req); err != nil {
 		handlers.WriteError(w, r, err)
 		return
 	}
-	response.WriteJSON(w, http.StatusOK, verifyOTPResponse{Verified: true})
+	res, err := h.signup.ResendOTP(r.Context(), req.Phone, domain.OTPPurpose(req.Purpose))
+	if err != nil {
+		handlers.WriteError(w, r, err)
+		return
+	}
+	response.WriteJSON(w, http.StatusOK, resendOTPResponse{
+		OTPSentAt:         res.OTPSentAt.Format(time.RFC3339),
+		ResendAvailableAt: res.ResendAvailableAt.Format(time.RFC3339),
+	})
 }
 
 type loginRequest struct {
@@ -187,7 +292,8 @@ type loginResponse struct {
 	MustChangePassword bool   `json:"must_change_password"`
 }
 
-// Login handles POST /api/v1/auth/login.
+// Login handles POST /api/v1/auth/login. Throttling (5 failures per 15 min per
+// email+IP and per email) lives in the login service.
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	var req loginRequest
 	if err := handlers.DecodeAndValidate(r, &req); err != nil {
@@ -231,11 +337,16 @@ type passwordResetRequestRequest struct {
 }
 
 // PasswordResetRequest handles POST /api/v1/auth/password/reset/request. It
-// always returns 200 {sent:true} to avoid revealing whether the email exists.
+// always returns 200 {sent:true}: the lookup and mail happen after the
+// response, so nothing reveals whether the email exists.
 func (h *Handler) PasswordResetRequest(w http.ResponseWriter, r *http.Request) {
 	var req passwordResetRequestRequest
 	if err := handlers.DecodeAndValidate(r, &req); err != nil {
 		handlers.WriteError(w, r, err)
+		return
+	}
+	key := session.ClientIP(r) + "|" + strings.ToLower(strings.TrimSpace(req.Email))
+	if !h.allow(w, r, h.limits.ResetRequest, key) {
 		return
 	}
 
@@ -259,6 +370,9 @@ func (h *Handler) PasswordResetConfirm(w http.ResponseWriter, r *http.Request) {
 		handlers.WriteError(w, r, err)
 		return
 	}
+	if !h.allow(w, r, h.limits.ResetConfirm, session.ClientIP(r)) {
+		return
+	}
 
 	if err := h.pwReset.Confirm(r.Context(), req.Token, req.NewPassword); err != nil {
 		handlers.WriteError(w, r, err)
@@ -277,7 +391,8 @@ type passwordChangeRequest struct {
 
 // PasswordChange handles POST /api/v1/auth/password/change. It is two-step,
 // discriminated by the action field: "initiate" sends an OTP to the verified
-// phone; "confirm" sets the new password.
+// phone (rate limited by the phone's OTP send budget); "confirm" sets the new
+// password.
 func (h *Handler) PasswordChange(w http.ResponseWriter, r *http.Request) {
 	var req passwordChangeRequest
 	if err := handlers.DecodeAndValidate(r, &req); err != nil {

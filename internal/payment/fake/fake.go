@@ -20,7 +20,7 @@ import (
 
 // fakeSecret signs fake orders and webhooks. Deterministic so tests can forge a
 // valid signature the same way the gateway verifies it. Never used in prod.
-const fakeSecret = "fake-razorpay-secret"
+const fakeSecret = "fake-razorpay-secret" // #nosec G101 -- deterministic fake secret, never used in production
 
 // fakeKeyID is the public key id returned to clients in dev.
 const fakeKeyID = "rzp_test_fake"

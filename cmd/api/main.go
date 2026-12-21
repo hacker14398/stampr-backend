@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"github.com/itachi47/stampr-backend/internal/async"
 	"github.com/itachi47/stampr-backend/internal/cache"
 	"github.com/itachi47/stampr-backend/internal/config"
 	"github.com/itachi47/stampr-backend/internal/db"
@@ -34,6 +37,15 @@ func main() {
 		Level:   cfg.LogLevel,
 	})
 
+	// run owns every deferred close, so they all run before the exit below.
+	if err := run(cfg, logger); err != nil {
+		logger.Error("api exited with error", "err", err)
+		os.Exit(1)
+	}
+	logger.Info("server stopped cleanly")
+}
+
+func run(cfg *config.Config, logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -48,8 +60,7 @@ func main() {
 		ConnectTimeout:    cfg.DBConnectTimeout,
 	})
 	if err != nil {
-		logger.Error("database connection failed", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("database connection: %w", err)
 	}
 	defer pool.Close()
 
@@ -63,67 +74,61 @@ func main() {
 		ConnectTimeout: cfg.RedisConnectTimeout,
 	})
 	if err != nil {
-		logger.Error("redis connection failed", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("redis connection: %w", err)
 	}
-	defer rdb.Close()
+	defer func() { _ = rdb.Close() }()
 
 	sessions := wiring.UserSessionStore(cfg, rdb)
 
-	auth, err := wiring.AuthHandler(cfg, logger, pool, rdb, sessions)
-	if err != nil {
-		logger.Error("auth wiring failed", "err", err)
-		os.Exit(1)
-	}
+	// Post-response work (password-reset mail, OTP resend) runs here until the
+	// worker lands; drained on shutdown below.
+	background := async.NewRunner()
 
+	auth, err := wiring.AuthHandler(cfg, logger, pool, rdb, sessions, background)
+	if err != nil {
+		return fmt.Errorf("auth wiring: %w", err)
+	}
 	me, err := wiring.MeHandler(cfg, logger, pool)
 	if err != nil {
-		logger.Error("me wiring failed", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("me wiring: %w", err)
 	}
-
 	applicants, err := wiring.ApplicantsHandler(cfg, pool)
 	if err != nil {
-		logger.Error("applicants wiring failed", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("applicants wiring: %w", err)
 	}
-
 	catalogue, err := wiring.CatalogueHandler(cfg, pool)
 	if err != nil {
-		logger.Error("catalogue wiring failed", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("catalogue wiring: %w", err)
 	}
-
 	bookings, err := wiring.BookingsHandler(cfg, pool)
 	if err != nil {
-		logger.Error("bookings wiring failed", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("bookings wiring: %w", err)
 	}
-
 	payments, err := wiring.PaymentsHandler(cfg, pool, logger)
 	if err != nil {
-		logger.Error("payments wiring failed", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("payments wiring: %w", err)
 	}
-
 	documents, err := wiring.DocumentsHandler(cfg, pool, logger)
 	if err != nil {
-		logger.Error("documents wiring failed", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("documents wiring: %w", err)
 	}
-
 	applicantDocs, err := wiring.ApplicantDocsHandler(cfg, pool, logger)
 	if err != nil {
-		logger.Error("applicant documents wiring failed", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("applicant documents wiring: %w", err)
 	}
 
 	srv := server.New(cfg, logger, pool, rdb, sessions, auth, me, applicants, catalogue, bookings, payments, documents, applicantDocs)
 
 	logger.Info("starting API server", "port", cfg.Port)
-	if err := srv.Run(ctx); err != nil {
-		logger.Error("server error", "err", err)
-		os.Exit(1)
+	runErr := srv.Run(ctx)
+
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelDrain()
+	if err := background.Wait(drainCtx); err != nil {
+		logger.Warn("background tasks did not finish before shutdown", "err", err)
 	}
-	logger.Info("server stopped cleanly")
+	if runErr != nil {
+		return fmt.Errorf("server: %w", runErr)
+	}
+	return nil
 }

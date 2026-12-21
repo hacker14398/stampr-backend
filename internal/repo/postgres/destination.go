@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -153,7 +154,7 @@ func scanDestination(row pgx.Row) (*domain.Destination, error) {
 	err := row.Scan(&d.CountryCode, &d.DisplayName, &d.ImageURL, &d.Description,
 		&d.IsActive, &d.PopularityRank, &d.CreatedAt, &d.UpdatedAt)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, repo.ErrNotFound
 		}
 		return nil, err

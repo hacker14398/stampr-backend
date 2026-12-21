@@ -31,7 +31,7 @@ func (s *Scanner) Scan(ctx context.Context, r io.Reader) (scan.Result, error) {
 	}
 	data, err := io.ReadAll(r)
 	if err != nil {
-		return scan.Result{}, fmt.Errorf("%w: %v", scan.ErrScanFailed, err)
+		return scan.Result{}, fmt.Errorf("%w: %w", scan.ErrScanFailed, err)
 	}
 	if bytes.Contains(data, eicarToken) {
 		return scan.Result{Clean: false, Signature: "EICAR-TEST"}, nil

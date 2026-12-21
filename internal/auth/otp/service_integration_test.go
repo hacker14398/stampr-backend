@@ -6,6 +6,8 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -53,5 +55,44 @@ func TestServiceIssueVerify(t *testing.T) {
 	}
 	if err := svc.Verify(ctx, phone, domain.OTPPurposeSignup, code); !apierr.Is(err, apierr.CodeNotFound) {
 		t.Fatalf("reuse: got %v, want not_found", err)
+	}
+}
+
+// M2: 20 parallel wrong guesses get at most 5 compares between them, and the
+// correct code is refused afterwards.
+func TestVerifyParallelGuessesCappedAtMaxAttempts(t *testing.T) {
+	pool := testPool(t)
+	smsProvider := fake.New(slog.Default(), template.NewRegistry(nil))
+	svc := otp.NewService(postgres.NewOTPRepo(pool), smsProvider)
+	ctx := context.Background()
+
+	phone := "+919911114455"
+	if err := svc.Issue(ctx, phone, domain.OTPPurposeSignup, nil); err != nil {
+		t.Fatalf("issue: %v", err)
+	}
+	code, _ := smsProvider.LastOTP(sms.E164Phone(phone))
+	wrong := "000000"
+	if code == wrong {
+		wrong = "111111"
+	}
+
+	var compared atomic.Int32 // guesses that reached the bcrypt compare
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := svc.Verify(ctx, phone, domain.OTPPurposeSignup, wrong)
+			if apierr.Is(err, apierr.CodeValidationFailed) || apierr.Is(err, apierr.CodeConflict) {
+				compared.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := compared.Load(); got != 5 {
+		t.Fatalf("%d guesses were compared, want exactly 5", got)
+	}
+	if err := svc.Verify(ctx, phone, domain.OTPPurposeSignup, code); !apierr.Is(err, apierr.CodeNotFound) {
+		t.Fatalf("correct code after lockout: got %v, want not_found", err)
 	}
 }

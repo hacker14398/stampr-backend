@@ -3,6 +3,7 @@ package handlers_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -84,8 +85,8 @@ func TestDecodeAndValidateFieldErrors(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected validation error")
 	}
-	api := err.(*apierr.Error)
-	if len(api.Details) < 2 {
+	var api *apierr.Error
+	if !errors.As(err, &api) || len(api.Details) < 2 {
 		t.Fatalf("details: %+v", api.Details)
 	}
 }

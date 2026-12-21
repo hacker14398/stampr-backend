@@ -59,7 +59,7 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 
 	// Coarse DoS cap; the service enforces the exact per-file limit → 413.
 	r.Body = http.MaxBytesReader(w, r.Body, h.maxBytes+multipartHeadroom)
-	if err := r.ParseMultipartForm(h.maxBytes); err != nil {
+	if err := r.ParseMultipartForm(h.maxBytes); err != nil { // #nosec G120 -- body capped by MaxBytesReader above
 		handlers.WriteAPIError(w, r, multipartError(err))
 		return
 	}

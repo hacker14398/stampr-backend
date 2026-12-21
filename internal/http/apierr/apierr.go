@@ -15,10 +15,15 @@ import (
 type Code string
 
 const (
-	CodeValidationFailed     Code = "validation_failed"
-	CodeUnauthenticated      Code = "unauthenticated"
-	CodeForbidden            Code = "forbidden"
+	CodeValidationFailed Code = "validation_failed"
+	CodeUnauthenticated  Code = "unauthenticated"
+	CodeForbidden        Code = "forbidden"
+	// CodeOriginNotAllowed is a 403 for a browser request whose Origin (or
+	// Referer) is not on the CORS allow-list: a CSRF rejection, or a CORS
+	// preflight from an unknown site.
+	CodeOriginNotAllowed     Code = "origin_not_allowed"
 	CodeNotFound             Code = "not_found"
+	CodeMethodNotAllowed     Code = "method_not_allowed"
 	CodeConflict             Code = "conflict"
 	CodeIdempotencyKeyReplay Code = "idempotency_key_replay"
 	CodePayloadTooLarge      Code = "payload_too_large"
@@ -46,6 +51,9 @@ type Error struct {
 	// Set on rate_limited responses (spec §6.1).
 	RetryAfter time.Duration
 }
+
+// ErrorCode returns the machine-readable code (used by the request logger).
+func (e *Error) ErrorCode() string { return string(e.Code) }
 
 func (e *Error) Error() string {
 	if e.Message != "" {
@@ -84,6 +92,19 @@ func Forbidden(message string) *Error {
 		message = "forbidden"
 	}
 	return &Error{Code: CodeForbidden, Message: message, Status: http.StatusForbidden}
+}
+
+// OriginNotAllowed returns a 403 origin_not_allowed (CSRF / CORS rejection).
+func OriginNotAllowed(message string) *Error {
+	if message == "" {
+		message = "request origin is not allowed"
+	}
+	return &Error{Code: CodeOriginNotAllowed, Message: message, Status: http.StatusForbidden}
+}
+
+// MethodNotAllowed returns a 405 for a known path with an unsupported method.
+func MethodNotAllowed() *Error {
+	return &Error{Code: CodeMethodNotAllowed, Message: "method not allowed", Status: http.StatusMethodNotAllowed}
 }
 
 // NotFound returns a 404.
@@ -221,10 +242,12 @@ func expectedStatus(code Code) (int, bool) {
 		return http.StatusBadRequest, true
 	case CodeUnauthenticated:
 		return http.StatusUnauthorized, true
-	case CodeForbidden:
+	case CodeForbidden, CodeOriginNotAllowed:
 		return http.StatusForbidden, true
 	case CodeNotFound:
 		return http.StatusNotFound, true
+	case CodeMethodNotAllowed:
+		return http.StatusMethodNotAllowed, true
 	case CodeConflict, CodeIdempotencyKeyReplay:
 		return http.StatusConflict, true
 	case CodePayloadTooLarge:
