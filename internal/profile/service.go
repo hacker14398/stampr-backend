@@ -17,11 +17,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/email"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/repo"
-	"github.com/itachi47/stampr-backend/internal/weblink"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/email"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/repo"
+	"github.com/hacker14398/stampr-backend/internal/weblink"
 )
 
 // TokenTTL is how long an email-change verification token stays valid.

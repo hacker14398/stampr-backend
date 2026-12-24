@@ -52,7 +52,7 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/itachi47/stampr-backend
+        - github.com/hacker14398/stampr-backend
 
 issues:
   # Report everything, not the first few per linter.

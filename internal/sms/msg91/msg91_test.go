@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itachi47/stampr-backend/internal/notify/template"
-	"github.com/itachi47/stampr-backend/internal/sms"
-	"github.com/itachi47/stampr-backend/internal/sms/msg91"
+	"github.com/hacker14398/stampr-backend/internal/notify/template"
+	"github.com/hacker14398/stampr-backend/internal/sms"
+	"github.com/hacker14398/stampr-backend/internal/sms/msg91"
 )
 
 type captured struct {

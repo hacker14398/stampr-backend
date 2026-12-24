@@ -3,10 +3,10 @@ package wiring
 import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/itachi47/stampr-backend/internal/catalogue"
-	"github.com/itachi47/stampr-backend/internal/config"
-	cataloguehandler "github.com/itachi47/stampr-backend/internal/http/handlers/catalogue"
-	"github.com/itachi47/stampr-backend/internal/repo/postgres"
+	"github.com/hacker14398/stampr-backend/internal/catalogue"
+	"github.com/hacker14398/stampr-backend/internal/config"
+	cataloguehandler "github.com/hacker14398/stampr-backend/internal/http/handlers/catalogue"
+	"github.com/hacker14398/stampr-backend/internal/repo/postgres"
 )
 
 // CatalogueHandler wires the public /api/v1/destinations routes and their

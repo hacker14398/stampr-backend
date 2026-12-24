@@ -9,8 +9,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/itachi47/stampr-backend/internal/http/handlers"
-	httpmw "github.com/itachi47/stampr-backend/internal/http/middleware"
+	"github.com/hacker14398/stampr-backend/internal/http/handlers"
+	httpmw "github.com/hacker14398/stampr-backend/internal/http/middleware"
 )
 
 func ok(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }

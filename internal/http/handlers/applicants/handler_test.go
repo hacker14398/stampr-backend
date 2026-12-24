@@ -9,9 +9,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/itachi47/stampr-backend/internal/auth/session"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/http/handlers/applicants"
+	"github.com/hacker14398/stampr-backend/internal/auth/session"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/http/handlers/applicants"
 )
 
 func withSession(req *http.Request) *http.Request {

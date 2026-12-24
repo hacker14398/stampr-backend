@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/itachi47/stampr-backend/internal/config"
-	"github.com/itachi47/stampr-backend/internal/email"
-	"github.com/itachi47/stampr-backend/internal/email/fake"
-	"github.com/itachi47/stampr-backend/internal/email/smtp"
-	"github.com/itachi47/stampr-backend/internal/weblink"
+	"github.com/hacker14398/stampr-backend/internal/config"
+	"github.com/hacker14398/stampr-backend/internal/email"
+	"github.com/hacker14398/stampr-backend/internal/email/fake"
+	"github.com/hacker14398/stampr-backend/internal/email/smtp"
+	"github.com/hacker14398/stampr-backend/internal/weblink"
 )
 
 // EmailProvider selects and returns the configured email adapter.

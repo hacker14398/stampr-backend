@@ -9,9 +9,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/itachi47/stampr-backend/internal/auth/session"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/http/handlers/bookings"
+	"github.com/hacker14398/stampr-backend/internal/auth/session"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/http/handlers/bookings"
 )
 
 // All cases fail before any service call, so a nil-service handler is fine.

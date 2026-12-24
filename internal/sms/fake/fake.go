@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/itachi47/stampr-backend/internal/notify/template"
-	"github.com/itachi47/stampr-backend/internal/sms"
+	"github.com/hacker14398/stampr-backend/internal/notify/template"
+	"github.com/hacker14398/stampr-backend/internal/sms"
 )
 
 // Provider logs SMS instead of sending. Safe for dev; never use in production.

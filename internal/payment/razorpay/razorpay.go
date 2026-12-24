@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/itachi47/stampr-backend/internal/payment"
+	"github.com/hacker14398/stampr-backend/internal/payment"
 )
 
 // Config holds Razorpay credentials and optional HTTP overrides.

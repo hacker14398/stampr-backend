@@ -5,11 +5,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/itachi47/stampr-backend/internal/applicantdoc"
-	"github.com/itachi47/stampr-backend/internal/config"
-	"github.com/itachi47/stampr-backend/internal/document"
-	applicantdocshandler "github.com/itachi47/stampr-backend/internal/http/handlers/applicantdocs"
-	"github.com/itachi47/stampr-backend/internal/repo/postgres"
+	"github.com/hacker14398/stampr-backend/internal/applicantdoc"
+	"github.com/hacker14398/stampr-backend/internal/config"
+	"github.com/hacker14398/stampr-backend/internal/document"
+	applicantdocshandler "github.com/hacker14398/stampr-backend/internal/http/handlers/applicantdocs"
+	"github.com/hacker14398/stampr-backend/internal/repo/postgres"
 )
 
 // ApplicantDocsHandler wires the /me/applicants/{id}/documents routes. It reuses

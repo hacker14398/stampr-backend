@@ -3,11 +3,11 @@ package wiring
 import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/itachi47/stampr-backend/internal/booking"
-	"github.com/itachi47/stampr-backend/internal/catalogue"
-	"github.com/itachi47/stampr-backend/internal/config"
-	bookingshandler "github.com/itachi47/stampr-backend/internal/http/handlers/bookings"
-	"github.com/itachi47/stampr-backend/internal/repo/postgres"
+	"github.com/hacker14398/stampr-backend/internal/booking"
+	"github.com/hacker14398/stampr-backend/internal/catalogue"
+	"github.com/hacker14398/stampr-backend/internal/config"
+	bookingshandler "github.com/hacker14398/stampr-backend/internal/http/handlers/bookings"
+	"github.com/hacker14398/stampr-backend/internal/repo/postgres"
 )
 
 // BookingsHandler wires the /api/v1/bookings and /api/v1/applications routes.

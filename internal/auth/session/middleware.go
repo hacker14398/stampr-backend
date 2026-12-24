@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/http/handlers"
-	"github.com/itachi47/stampr-backend/internal/observability"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/http/handlers"
+	"github.com/hacker14398/stampr-backend/internal/observability"
 )
 
 // Load attaches the request's login, if any, to the context: a bearer access

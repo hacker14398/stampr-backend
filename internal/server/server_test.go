@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/itachi47/stampr-backend/internal/config"
-	authhandler "github.com/itachi47/stampr-backend/internal/http/handlers/auth"
-	"github.com/itachi47/stampr-backend/internal/server"
+	"github.com/hacker14398/stampr-backend/internal/config"
+	authhandler "github.com/hacker14398/stampr-backend/internal/http/handlers/auth"
+	"github.com/hacker14398/stampr-backend/internal/server"
 )
 
 func newServer(t *testing.T, env string) http.Handler {

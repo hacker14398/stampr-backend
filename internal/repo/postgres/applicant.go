@@ -12,9 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/fieldcrypt"
-	"github.com/itachi47/stampr-backend/internal/repo"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/fieldcrypt"
+	"github.com/hacker14398/stampr-backend/internal/repo"
 )
 
 // ApplicantRepo is a Postgres-backed repo.ApplicantRepo. It encrypts the

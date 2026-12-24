@@ -4,7 +4,7 @@ package consent
 import (
 	"fmt"
 
-	"github.com/itachi47/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/domain"
 )
 
 // VersionV1 is the launch consent text bundle.

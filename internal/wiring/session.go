@@ -4,9 +4,9 @@ package wiring
 import (
 	"github.com/redis/go-redis/v9"
 
-	"github.com/itachi47/stampr-backend/internal/auth/session"
-	"github.com/itachi47/stampr-backend/internal/auth/token"
-	"github.com/itachi47/stampr-backend/internal/config"
+	"github.com/hacker14398/stampr-backend/internal/auth/session"
+	"github.com/hacker14398/stampr-backend/internal/auth/token"
+	"github.com/hacker14398/stampr-backend/internal/config"
 )
 
 // UserSessionStore builds the Redis-backed user session store. Pass the

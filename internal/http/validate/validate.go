@@ -10,7 +10,7 @@ import (
 
 	"github.com/go-playground/validator/v10"
 
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
 )
 
 var e164Pattern = regexp.MustCompile(`^\+[1-9][0-9]{7,14}$`)

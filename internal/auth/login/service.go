@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/itachi47/stampr-backend/internal/auth/password"
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/ratelimit"
-	"github.com/itachi47/stampr-backend/internal/repo"
+	"github.com/hacker14398/stampr-backend/internal/auth/password"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/ratelimit"
+	"github.com/hacker14398/stampr-backend/internal/repo"
 )
 
 // Login throttling policy (spec §9.2, §5.2): 5 failed attempts in a 15-minute

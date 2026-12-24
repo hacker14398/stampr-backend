@@ -8,9 +8,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/http/handlers"
-	"github.com/itachi47/stampr-backend/internal/observability"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/http/handlers"
+	"github.com/hacker14398/stampr-backend/internal/observability"
 )
 
 // Recoverer turns a handler panic into the standard 500 error envelope (chi's

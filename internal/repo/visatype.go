@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/itachi47/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/domain"
 )
 
 // VisaTypeRepo reads the (global, unscoped) visa-type catalogue. Only active

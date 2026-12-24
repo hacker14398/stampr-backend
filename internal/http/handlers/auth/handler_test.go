@@ -12,11 +12,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/itachi47/stampr-backend/internal/auth/signup"
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/http/handlers/auth"
-	"github.com/itachi47/stampr-backend/internal/ratelimit"
+	"github.com/hacker14398/stampr-backend/internal/auth/signup"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/http/handlers/auth"
+	"github.com/hacker14398/stampr-backend/internal/ratelimit"
 )
 
 func TestSignupValidationFailed(t *testing.T) {

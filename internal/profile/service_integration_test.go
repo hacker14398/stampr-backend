@@ -16,14 +16,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/itachi47/stampr-backend/internal/auth/password"
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/email"
-	emailfake "github.com/itachi47/stampr-backend/internal/email/fake"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/profile"
-	"github.com/itachi47/stampr-backend/internal/repo/postgres"
-	"github.com/itachi47/stampr-backend/internal/weblink"
+	"github.com/hacker14398/stampr-backend/internal/auth/password"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/email"
+	emailfake "github.com/hacker14398/stampr-backend/internal/email/fake"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/profile"
+	"github.com/hacker14398/stampr-backend/internal/repo/postgres"
+	"github.com/hacker14398/stampr-backend/internal/weblink"
 )
 
 const accountPassword = "supersecret123"

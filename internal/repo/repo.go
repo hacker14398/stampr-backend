@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/itachi47/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/domain"
 )
 
 // ErrNotFound is returned when a requested resource does not exist.

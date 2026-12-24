@@ -5,11 +5,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/itachi47/stampr-backend/internal/config"
-	"github.com/itachi47/stampr-backend/internal/email"
-	mehandler "github.com/itachi47/stampr-backend/internal/http/handlers/me"
-	"github.com/itachi47/stampr-backend/internal/profile"
-	"github.com/itachi47/stampr-backend/internal/repo/postgres"
+	"github.com/hacker14398/stampr-backend/internal/config"
+	"github.com/hacker14398/stampr-backend/internal/email"
+	mehandler "github.com/hacker14398/stampr-backend/internal/http/handlers/me"
+	"github.com/hacker14398/stampr-backend/internal/profile"
+	"github.com/hacker14398/stampr-backend/internal/repo/postgres"
 )
 
 // MeHandler wires the /api/v1/me routes and their dependencies.

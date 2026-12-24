@@ -10,10 +10,10 @@ import (
 
 	"github.com/go-chi/chi/v5/middleware"
 
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/http/handlers"
-	"github.com/itachi47/stampr-backend/internal/http/response"
-	"github.com/itachi47/stampr-backend/internal/repo"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/http/handlers"
+	"github.com/hacker14398/stampr-backend/internal/http/response"
+	"github.com/hacker14398/stampr-backend/internal/repo"
 )
 
 type signupDTO struct {

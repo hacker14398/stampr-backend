@@ -12,13 +12,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/itachi47/stampr-backend/internal/auth/otp"
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/notify/template"
-	"github.com/itachi47/stampr-backend/internal/repo/postgres"
-	"github.com/itachi47/stampr-backend/internal/sms"
-	"github.com/itachi47/stampr-backend/internal/sms/fake"
+	"github.com/hacker14398/stampr-backend/internal/auth/otp"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/notify/template"
+	"github.com/hacker14398/stampr-backend/internal/repo/postgres"
+	"github.com/hacker14398/stampr-backend/internal/sms"
+	"github.com/hacker14398/stampr-backend/internal/sms/fake"
 )
 
 func testPool(t *testing.T) *pgxpool.Pool {

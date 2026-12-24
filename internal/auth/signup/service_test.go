@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/itachi47/stampr-backend/internal/auth/signup"
-	"github.com/itachi47/stampr-backend/internal/consent"
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/auth/signup"
+	"github.com/hacker14398/stampr-backend/internal/consent"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
 )
 
 // Phase 1 contract §1: full_name is required for individual accounts and

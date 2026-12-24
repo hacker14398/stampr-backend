@@ -11,12 +11,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/itachi47/stampr-backend/internal/auth/login"
-	"github.com/itachi47/stampr-backend/internal/auth/password"
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/ratelimit"
-	"github.com/itachi47/stampr-backend/internal/repo"
+	"github.com/hacker14398/stampr-backend/internal/auth/login"
+	"github.com/hacker14398/stampr-backend/internal/auth/password"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/ratelimit"
+	"github.com/hacker14398/stampr-backend/internal/repo"
 )
 
 // fakeAccounts is an in-memory repo.AccountRepo keyed by email. It records

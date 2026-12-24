@@ -10,10 +10,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/payment"
-	paymentfake "github.com/itachi47/stampr-backend/internal/payment/fake"
-	"github.com/itachi47/stampr-backend/internal/repo"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/payment"
+	paymentfake "github.com/hacker14398/stampr-backend/internal/payment/fake"
+	"github.com/hacker14398/stampr-backend/internal/repo"
 )
 
 // memPayments is an in-memory repo.PaymentRepo covering the webhook path.

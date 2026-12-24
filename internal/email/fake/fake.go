@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/itachi47/stampr-backend/internal/email"
+	"github.com/hacker14398/stampr-backend/internal/email"
 )
 
 // Provider logs email instead of sending. Safe for dev; never use in production.

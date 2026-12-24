@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/itachi47/stampr-backend/internal/auth/session"
+	"github.com/hacker14398/stampr-backend/internal/auth/session"
 )
 
 func TestCookieRoundTrip(t *testing.T) {

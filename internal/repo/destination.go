@@ -3,7 +3,7 @@ package repo
 import (
 	"context"
 
-	"github.com/itachi47/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/domain"
 )
 
 // DestinationListParams filters and paginates the destination list. An empty

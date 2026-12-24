@@ -9,7 +9,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/itachi47/stampr-backend/internal/notify/template"
+	"github.com/hacker14398/stampr-backend/internal/notify/template"
 )
 
 // E164Phone is a phone number in E.164 format (e.g. +919876543210).

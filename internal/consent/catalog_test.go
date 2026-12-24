@@ -3,8 +3,8 @@ package consent_test
 import (
 	"testing"
 
-	"github.com/itachi47/stampr-backend/internal/consent"
-	"github.com/itachi47/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/consent"
+	"github.com/hacker14398/stampr-backend/internal/domain"
 )
 
 func TestValidateGrantRequired(t *testing.T) {

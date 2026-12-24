@@ -71,7 +71,7 @@ Launch posture: **India-first**, INR-only pricing, MSG91 OTP SMS, Razorpay payme
 | Compute (target) | ECS Fargate | zero-downtime, autoscale |
 | Observability | CloudWatch + Sentry + OpenTelemetry | |
 
-Module path: `github.com/itachi47/stampr-backend`.
+Module path: `github.com/hacker14398/stampr-backend`.
 
 ### v1 scope boundaries (quick reference)
 

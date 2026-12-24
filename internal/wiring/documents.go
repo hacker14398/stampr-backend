@@ -6,14 +6,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/itachi47/stampr-backend/internal/config"
-	"github.com/itachi47/stampr-backend/internal/document"
-	documentshandler "github.com/itachi47/stampr-backend/internal/http/handlers/documents"
-	"github.com/itachi47/stampr-backend/internal/repo/postgres"
-	"github.com/itachi47/stampr-backend/internal/scan"
-	scanfake "github.com/itachi47/stampr-backend/internal/scan/fake"
-	"github.com/itachi47/stampr-backend/internal/storage"
-	storagefake "github.com/itachi47/stampr-backend/internal/storage/fake"
+	"github.com/hacker14398/stampr-backend/internal/config"
+	"github.com/hacker14398/stampr-backend/internal/document"
+	documentshandler "github.com/hacker14398/stampr-backend/internal/http/handlers/documents"
+	"github.com/hacker14398/stampr-backend/internal/repo/postgres"
+	"github.com/hacker14398/stampr-backend/internal/scan"
+	scanfake "github.com/hacker14398/stampr-backend/internal/scan/fake"
+	"github.com/hacker14398/stampr-backend/internal/storage"
+	storagefake "github.com/hacker14398/stampr-backend/internal/storage/fake"
 )
 
 // StorageProvider selects the configured object-storage backend.

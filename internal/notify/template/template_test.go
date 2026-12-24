@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/itachi47/stampr-backend/internal/notify/template"
+	"github.com/hacker14398/stampr-backend/internal/notify/template"
 )
 
 func TestLookupOTPSignup(t *testing.T) {

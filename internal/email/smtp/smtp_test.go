@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itachi47/stampr-backend/internal/email"
-	"github.com/itachi47/stampr-backend/internal/email/smtp"
+	"github.com/hacker14398/stampr-backend/internal/email"
+	"github.com/hacker14398/stampr-backend/internal/email/smtp"
 )
 
 // fakeServer is a minimal SMTP server for one connection at a time. It

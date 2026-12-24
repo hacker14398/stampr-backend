@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
 )
 
 // ErrorBody is the canonical 4xx/5xx envelope (spec §6.1 / openapi.yaml).

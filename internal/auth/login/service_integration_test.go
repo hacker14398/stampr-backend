@@ -13,13 +13,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/itachi47/stampr-backend/internal/auth/login"
-	"github.com/itachi47/stampr-backend/internal/auth/password"
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/ratelimit"
-	"github.com/itachi47/stampr-backend/internal/repo"
-	"github.com/itachi47/stampr-backend/internal/repo/postgres"
+	"github.com/hacker14398/stampr-backend/internal/auth/login"
+	"github.com/hacker14398/stampr-backend/internal/auth/password"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/ratelimit"
+	"github.com/hacker14398/stampr-backend/internal/repo"
+	"github.com/hacker14398/stampr-backend/internal/repo/postgres"
 )
 
 // newLogin returns a login service with real failure limiters backed by an

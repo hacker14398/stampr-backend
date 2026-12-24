@@ -13,15 +13,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/itachi47/stampr-backend/internal/applicantdoc"
-	"github.com/itachi47/stampr-backend/internal/auth/password"
-	"github.com/itachi47/stampr-backend/internal/document"
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/fieldcrypt"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/repo/postgres"
-	scanfake "github.com/itachi47/stampr-backend/internal/scan/fake"
-	storagefake "github.com/itachi47/stampr-backend/internal/storage/fake"
+	"github.com/hacker14398/stampr-backend/internal/applicantdoc"
+	"github.com/hacker14398/stampr-backend/internal/auth/password"
+	"github.com/hacker14398/stampr-backend/internal/document"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/fieldcrypt"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/repo/postgres"
+	scanfake "github.com/hacker14398/stampr-backend/internal/scan/fake"
+	storagefake "github.com/hacker14398/stampr-backend/internal/storage/fake"
 )
 
 const (

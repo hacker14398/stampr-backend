@@ -11,11 +11,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/itachi47/stampr-backend/internal/auth/session"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/http/handlers/payments"
-	"github.com/itachi47/stampr-backend/internal/payment"
-	paymentfake "github.com/itachi47/stampr-backend/internal/payment/fake"
+	"github.com/hacker14398/stampr-backend/internal/auth/session"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/http/handlers/payments"
+	"github.com/hacker14398/stampr-backend/internal/payment"
+	paymentfake "github.com/hacker14398/stampr-backend/internal/payment/fake"
 )
 
 // newHandler builds a handler over a fake gateway with nil repos. Every case

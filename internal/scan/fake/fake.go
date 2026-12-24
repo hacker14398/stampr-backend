@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/itachi47/stampr-backend/internal/scan"
+	"github.com/hacker14398/stampr-backend/internal/scan"
 )
 
 // eicarToken is the canonical EICAR test-file marker. A file containing it is

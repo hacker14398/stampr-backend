@@ -10,15 +10,15 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/itachi47/stampr-backend/internal/auth/session"
-	"github.com/itachi47/stampr-backend/internal/auth/signup"
-	"github.com/itachi47/stampr-backend/internal/auth/token"
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/http/handlers"
-	"github.com/itachi47/stampr-backend/internal/http/response"
-	"github.com/itachi47/stampr-backend/internal/observability"
-	"github.com/itachi47/stampr-backend/internal/ratelimit"
+	"github.com/hacker14398/stampr-backend/internal/auth/session"
+	"github.com/hacker14398/stampr-backend/internal/auth/signup"
+	"github.com/hacker14398/stampr-backend/internal/auth/token"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/http/handlers"
+	"github.com/hacker14398/stampr-backend/internal/http/response"
+	"github.com/hacker14398/stampr-backend/internal/observability"
+	"github.com/hacker14398/stampr-backend/internal/ratelimit"
 )
 
 // SignupService is the signup and phone-verification flow. *signup.Service

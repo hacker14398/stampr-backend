@@ -4,11 +4,11 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/itachi47/stampr-backend/internal/config"
-	emailfake "github.com/itachi47/stampr-backend/internal/email/fake"
-	"github.com/itachi47/stampr-backend/internal/email/smtp"
-	"github.com/itachi47/stampr-backend/internal/sms/fake"
-	"github.com/itachi47/stampr-backend/internal/wiring"
+	"github.com/hacker14398/stampr-backend/internal/config"
+	emailfake "github.com/hacker14398/stampr-backend/internal/email/fake"
+	"github.com/hacker14398/stampr-backend/internal/email/smtp"
+	"github.com/hacker14398/stampr-backend/internal/sms/fake"
+	"github.com/hacker14398/stampr-backend/internal/wiring"
 )
 
 func TestSMSProviderFake(t *testing.T) {

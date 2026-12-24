@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/itachi47/stampr-backend/internal/repo"
+	"github.com/hacker14398/stampr-backend/internal/repo"
 )
 
 // Code is a machine-readable error identifier returned in every 4xx/5xx body.

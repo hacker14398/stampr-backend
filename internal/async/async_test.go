@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itachi47/stampr-backend/internal/async"
+	"github.com/hacker14398/stampr-backend/internal/async"
 )
 
 func TestRunnerDetachesFromRequestContextAndWaits(t *testing.T) {

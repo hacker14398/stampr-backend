@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/itachi47/stampr-backend/internal/config"
-	"github.com/itachi47/stampr-backend/internal/notify/template"
-	"github.com/itachi47/stampr-backend/internal/sms"
-	"github.com/itachi47/stampr-backend/internal/sms/fake"
-	"github.com/itachi47/stampr-backend/internal/sms/msg91"
+	"github.com/hacker14398/stampr-backend/internal/config"
+	"github.com/hacker14398/stampr-backend/internal/notify/template"
+	"github.com/hacker14398/stampr-backend/internal/sms"
+	"github.com/hacker14398/stampr-backend/internal/sms/fake"
+	"github.com/hacker14398/stampr-backend/internal/sms/msg91"
 )
 
 // TemplateRegistry builds the centralized message template registry from config.

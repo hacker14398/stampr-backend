@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/itachi47/stampr-backend/internal/http/handlers"
+	"github.com/hacker14398/stampr-backend/internal/http/handlers"
 )
 
 // Preview handles GET /api/v1/applications/{id}/preview: the filled

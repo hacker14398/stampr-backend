@@ -8,7 +8,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/itachi47/stampr-backend/internal/ratelimit"
+	"github.com/hacker14398/stampr-backend/internal/ratelimit"
 )
 
 func testLimiter(t *testing.T, max int, window time.Duration) (*ratelimit.FailureLimiter, *miniredis.Miniredis) {

@@ -11,11 +11,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/itachi47/stampr-backend/internal/catalogue"
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/http/handlers"
-	"github.com/itachi47/stampr-backend/internal/http/response"
+	"github.com/hacker14398/stampr-backend/internal/catalogue"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/http/handlers"
+	"github.com/hacker14398/stampr-backend/internal/http/response"
 )
 
 // Handler serves /api/v1/destinations routes.

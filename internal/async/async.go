@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/itachi47/stampr-backend/internal/observability"
+	"github.com/hacker14398/stampr-backend/internal/observability"
 )
 
 // Dispatcher runs fn, now or later. Errors are logged, never returned.

@@ -15,15 +15,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/itachi47/stampr-backend/internal/auth/password"
-	"github.com/itachi47/stampr-backend/internal/booking"
-	"github.com/itachi47/stampr-backend/internal/catalogue"
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/fieldcrypt"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/repo"
-	"github.com/itachi47/stampr-backend/internal/repo/postgres"
-	"github.com/itachi47/stampr-backend/internal/state"
+	"github.com/hacker14398/stampr-backend/internal/auth/password"
+	"github.com/hacker14398/stampr-backend/internal/booking"
+	"github.com/hacker14398/stampr-backend/internal/catalogue"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/fieldcrypt"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/repo"
+	"github.com/hacker14398/stampr-backend/internal/repo/postgres"
+	"github.com/hacker14398/stampr-backend/internal/state"
 )
 
 func testPool(t *testing.T) *pgxpool.Pool {

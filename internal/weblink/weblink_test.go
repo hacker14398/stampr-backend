@@ -3,7 +3,7 @@ package weblink_test
 import (
 	"testing"
 
-	"github.com/itachi47/stampr-backend/internal/weblink"
+	"github.com/hacker14398/stampr-backend/internal/weblink"
 )
 
 func TestLinks(t *testing.T) {

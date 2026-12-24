@@ -19,12 +19,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/itachi47/stampr-backend/internal/document"
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/repo"
-	"github.com/itachi47/stampr-backend/internal/scan"
-	"github.com/itachi47/stampr-backend/internal/storage"
+	"github.com/hacker14398/stampr-backend/internal/document"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/repo"
+	"github.com/hacker14398/stampr-backend/internal/scan"
+	"github.com/hacker14398/stampr-backend/internal/storage"
 )
 
 // Service runs the applicant-document lifecycle.

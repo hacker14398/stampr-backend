@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/repo"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/repo"
 )
 
 func TestMapRepoErrors(t *testing.T) {

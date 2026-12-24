@@ -12,12 +12,12 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/itachi47/stampr-backend/internal/auth/session"
-	"github.com/itachi47/stampr-backend/internal/document"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/http/handlers/documents"
-	scanfake "github.com/itachi47/stampr-backend/internal/scan/fake"
-	storagefake "github.com/itachi47/stampr-backend/internal/storage/fake"
+	"github.com/hacker14398/stampr-backend/internal/auth/session"
+	"github.com/hacker14398/stampr-backend/internal/document"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/http/handlers/documents"
+	scanfake "github.com/hacker14398/stampr-backend/internal/scan/fake"
+	storagefake "github.com/hacker14398/stampr-backend/internal/storage/fake"
 )
 
 // All cases here return before any repo access (session/validation checks and

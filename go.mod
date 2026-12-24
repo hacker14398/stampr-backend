@@ -1,4 +1,4 @@
-module github.com/itachi47/stampr-backend
+module github.com/hacker14398/stampr-backend
 
 go 1.25.0
 

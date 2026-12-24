@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/itachi47/stampr-backend/internal/auth/session"
-	"github.com/itachi47/stampr-backend/internal/notify/template"
+	"github.com/hacker14398/stampr-backend/internal/auth/session"
+	"github.com/hacker14398/stampr-backend/internal/notify/template"
 )
 
 // Environments. ENV must be set to one of these explicitly (H9).

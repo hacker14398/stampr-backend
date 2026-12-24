@@ -3,7 +3,7 @@ package password_test
 import (
 	"testing"
 
-	"github.com/itachi47/stampr-backend/internal/auth/password"
+	"github.com/hacker14398/stampr-backend/internal/auth/password"
 )
 
 func TestHashAndVerify(t *testing.T) {

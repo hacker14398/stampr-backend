@@ -6,12 +6,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/itachi47/stampr-backend/internal/config"
-	paymentshandler "github.com/itachi47/stampr-backend/internal/http/handlers/payments"
-	"github.com/itachi47/stampr-backend/internal/payment"
-	paymentfake "github.com/itachi47/stampr-backend/internal/payment/fake"
-	"github.com/itachi47/stampr-backend/internal/payment/razorpay"
-	"github.com/itachi47/stampr-backend/internal/repo/postgres"
+	"github.com/hacker14398/stampr-backend/internal/config"
+	paymentshandler "github.com/hacker14398/stampr-backend/internal/http/handlers/payments"
+	"github.com/hacker14398/stampr-backend/internal/payment"
+	paymentfake "github.com/hacker14398/stampr-backend/internal/payment/fake"
+	"github.com/hacker14398/stampr-backend/internal/payment/razorpay"
+	"github.com/hacker14398/stampr-backend/internal/repo/postgres"
 )
 
 // PaymentGateway selects and returns the configured payment adapter.

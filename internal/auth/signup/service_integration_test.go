@@ -16,17 +16,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/itachi47/stampr-backend/internal/auth/otp"
-	"github.com/itachi47/stampr-backend/internal/auth/signup"
-	"github.com/itachi47/stampr-backend/internal/consent"
-	"github.com/itachi47/stampr-backend/internal/domain"
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/notify/template"
-	"github.com/itachi47/stampr-backend/internal/ratelimit"
-	"github.com/itachi47/stampr-backend/internal/repo"
-	"github.com/itachi47/stampr-backend/internal/repo/postgres"
-	"github.com/itachi47/stampr-backend/internal/sms"
-	"github.com/itachi47/stampr-backend/internal/sms/fake"
+	"github.com/hacker14398/stampr-backend/internal/auth/otp"
+	"github.com/hacker14398/stampr-backend/internal/auth/signup"
+	"github.com/hacker14398/stampr-backend/internal/consent"
+	"github.com/hacker14398/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/notify/template"
+	"github.com/hacker14398/stampr-backend/internal/ratelimit"
+	"github.com/hacker14398/stampr-backend/internal/repo"
+	"github.com/hacker14398/stampr-backend/internal/repo/postgres"
+	"github.com/hacker14398/stampr-backend/internal/sms"
+	"github.com/hacker14398/stampr-backend/internal/sms/fake"
 )
 
 func testPool(t *testing.T) *pgxpool.Pool {

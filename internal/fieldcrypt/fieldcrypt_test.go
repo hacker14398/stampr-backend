@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/itachi47/stampr-backend/internal/fieldcrypt"
+	"github.com/hacker14398/stampr-backend/internal/fieldcrypt"
 )
 
 func newCipher(t *testing.T) *fieldcrypt.AESCipher {

@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/itachi47/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/domain"
 )
 
 func TestCollapseHistory(t *testing.T) {

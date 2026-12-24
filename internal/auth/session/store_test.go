@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/itachi47/stampr-backend/internal/auth/session"
+	"github.com/hacker14398/stampr-backend/internal/auth/session"
 )
 
 func testStore(t *testing.T) (*session.Store, *miniredis.Miniredis) {

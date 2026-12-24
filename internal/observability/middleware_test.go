@@ -14,7 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
 
-	"github.com/itachi47/stampr-backend/internal/observability"
+	"github.com/hacker14398/stampr-backend/internal/observability"
 )
 
 type codedErr struct{ cause error }

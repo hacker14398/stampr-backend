@@ -1,6 +1,6 @@
 package state
 
-import "github.com/itachi47/stampr-backend/internal/domain"
+import "github.com/hacker14398/stampr-backend/internal/domain"
 
 // s is a shorthand for the string value of a typed status constant.
 func s[T ~string](v T) string { return string(v) }

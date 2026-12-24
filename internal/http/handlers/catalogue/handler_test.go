@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/http/handlers/catalogue"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/http/handlers/catalogue"
 )
 
 // These cases all fail before any service call, so a nil-service handler is fine.

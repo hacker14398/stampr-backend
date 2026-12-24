@@ -3,7 +3,7 @@ package postgres
 import (
 	"testing"
 
-	"github.com/itachi47/stampr-backend/internal/domain"
+	"github.com/hacker14398/stampr-backend/internal/domain"
 )
 
 // TestDecideCapture covers every way a captured attempt can meet its order and

@@ -23,8 +23,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/itachi47/stampr-backend/internal/notify/template"
-	"github.com/itachi47/stampr-backend/internal/sms"
+	"github.com/hacker14398/stampr-backend/internal/notify/template"
+	"github.com/hacker14398/stampr-backend/internal/sms"
 )
 
 const defaultBaseURL = "https://control.msg91.com/api/v5"

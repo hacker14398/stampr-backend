@@ -9,13 +9,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/itachi47/stampr-backend/internal/async"
-	"github.com/itachi47/stampr-backend/internal/cache"
-	"github.com/itachi47/stampr-backend/internal/config"
-	"github.com/itachi47/stampr-backend/internal/db"
-	"github.com/itachi47/stampr-backend/internal/observability"
-	"github.com/itachi47/stampr-backend/internal/server"
-	"github.com/itachi47/stampr-backend/internal/wiring"
+	"github.com/hacker14398/stampr-backend/internal/async"
+	"github.com/hacker14398/stampr-backend/internal/cache"
+	"github.com/hacker14398/stampr-backend/internal/config"
+	"github.com/hacker14398/stampr-backend/internal/db"
+	"github.com/hacker14398/stampr-backend/internal/observability"
+	"github.com/hacker14398/stampr-backend/internal/server"
+	"github.com/hacker14398/stampr-backend/internal/wiring"
 )
 
 // release is the build identifier, overridable at build time via

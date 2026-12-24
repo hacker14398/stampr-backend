@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/itachi47/stampr-backend/internal/http/apierr"
-	"github.com/itachi47/stampr-backend/internal/http/validate"
+	"github.com/hacker14398/stampr-backend/internal/http/apierr"
+	"github.com/hacker14398/stampr-backend/internal/http/validate"
 )
 
 type sample struct {

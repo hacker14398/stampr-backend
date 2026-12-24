@@ -14,8 +14,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/itachi47/stampr-backend/internal/payment"
-	"github.com/itachi47/stampr-backend/internal/payment/razorpay"
+	"github.com/hacker14398/stampr-backend/internal/payment"
+	"github.com/hacker14398/stampr-backend/internal/payment/razorpay"
 )
 
 // fakeSecret signs fake orders and webhooks. Deterministic so tests can forge a
